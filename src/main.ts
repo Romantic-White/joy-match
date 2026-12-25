@@ -8,12 +8,24 @@ import { TILE_METAS } from './sim/types.ts';
 import type { BoardEvent, LevelGoal, ObstacleHitInfo, Pos } from './sim/types.ts';
 import {
   loadSave,
+  normalizeSaveData,
   TOOL_CAPS,
   TOOL_ORDER,
   TOOL_RECHARGE_INTERVAL_MS,
   writeSave,
 } from './state/storage.ts';
 import type { SaveData, ToolKey } from './state/storage.ts';
+import {
+  buildSaveEnvelope,
+  copyTextWithFallback,
+  downloadSaveFile,
+  encodeSaveCode,
+  formatExportTime,
+  parseSaveInput,
+  readClipboardWithFallback,
+  summarizeSaveData,
+} from './state/saveTransfer.ts';
+import type { ParseSaveResult } from './state/saveTransfer.ts';
 import { initGameTooltips } from './ui/tooltip.ts';
 
 const IDLE_HINT_MS = 5000;
@@ -88,6 +100,7 @@ class JoyMatchApp {
   private soundIcon = document.getElementById('sound-icon') as HTMLElement;
   private soundLabel = document.getElementById('sound-label') as HTMLElement;
   private btnLevelSelect = document.getElementById('btn-level-select') as HTMLButtonElement;
+  private btnSave = document.getElementById('btn-save') as HTMLButtonElement;
   private btnHelp = document.getElementById('btn-help') as HTMLButtonElement;
   private btnRestart = document.getElementById('btn-restart') as HTMLButtonElement;
   private modalBackdrop = document.getElementById('modal-backdrop') as HTMLElement;
@@ -171,6 +184,7 @@ class JoyMatchApp {
       this.openLevelSelectModal();
     });
 
+    this.btnSave.addEventListener('click', () => this.openSaveTransferModal());
     this.btnHelp.addEventListener('click', () => this.openHelpModal());
     this.btnRestart.addEventListener('click', () => this.openRestartConfirmModal());
 
@@ -864,6 +878,265 @@ class JoyMatchApp {
   private closeModal(): void {
     this.modalBackdrop.hidden = true;
     this.modalCard.innerHTML = '';
+  }
+
+  private applyImportedSave(importedData: SaveData): void {
+    const normalized = normalizeSaveData(importedData);
+    writeSave(normalized);
+    this.save = normalized;
+    this.applyPreferences();
+
+    const targetLevel = Math.min(this.save.currentLevel, this.save.highestUnlockedLevel);
+    this.levelToken++;
+    this.inVictoryFinale = false;
+    this.lastWinBonusTool = null;
+    this.closeModal();
+    this.setHammerMode(false);
+
+    this.board = new MatchBoard(generateLevel(targetLevel));
+    this.syncDisplayCounters();
+    this.renderer.setBoard(this.board);
+    this.renderer.resize();
+    this.updateHud();
+    this.resetIdleTimer();
+    window.setTimeout(() => this.renderer.resize(), 40);
+
+    this.sound.playRechargeGift();
+    this.showBanner('存档已导入并立即生效', 2800);
+  }
+
+  private openSaveTransferModal(): void {
+    if (this.renderer.isAnimating() || this.inVictoryFinale) return;
+
+    const envelope = buildSaveEnvelope(this.save);
+    const saveCode = encodeSaveCode(envelope);
+    const currentSummary = summarizeSaveData(this.save);
+
+    this.openModal(
+      `
+      <div class="modal-header">
+        <h2 class="modal-title"><span class="save-emblem" aria-hidden="true">💾</span> 存档管理与转移</h2>
+        <button id="m-close" class="modal-close" type="button" aria-label="关闭">✕</button>
+      </div>
+
+      <section class="save-section save-summary-card" aria-label="当前浏览器存档概览">
+        <div class="save-section-title">当前浏览器存档概览</div>
+        <div class="save-summary-grid">
+          <div class="save-stat">
+            <span class="save-stat-label">当前关卡</span>
+            <strong class="save-stat-val">第 ${currentSummary.currentLevel} 关</strong>
+            <span class="save-stat-sub">已解锁至第 ${currentSummary.highestUnlockedLevel} 关</span>
+          </div>
+          <div class="save-stat">
+            <span class="save-stat-label">已获总星数</span>
+            <strong class="save-stat-val">★ ${currentSummary.totalStars}</strong>
+            <span class="save-stat-sub">本地实时保存</span>
+          </div>
+          <div class="save-stat">
+            <span class="save-stat-label">锦囊道具</span>
+            <strong class="save-stat-val">${currentSummary.totalTools} 个</strong>
+            <span class="save-stat-sub">跨关持久保留</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="save-section">
+        <div class="save-section-title">一、导出备份（换手机 / 换浏览器用）</div>
+        <textarea
+          id="save-export-code"
+          class="save-code-box"
+          readonly
+          rows="3"
+          aria-label="单行存档码"
+          spellcheck="false"
+        >${saveCode}</textarea>
+        <div class="save-btn-row">
+          <button id="btn-copy-save-code" class="btn-primary save-btn-main" type="button">📋 复制存档码</button>
+          <button id="btn-select-save-code" class="btn-secondary" type="button">全选</button>
+          <button id="btn-export-save-file" class="btn-amber save-btn-main" type="button">⬇ 导出存档文件 (.json)</button>
+        </div>
+        <p id="save-export-msg" class="save-feedback" role="status" aria-live="polite" hidden></p>
+      </section>
+
+      <section class="save-section">
+        <div class="save-section-title">二、导入存档（支持存档码或 .json 文件）</div>
+        <label class="save-file-drop" for="save-file-input">
+          <span class="save-file-icon" aria-hidden="true">📂</span>
+          <span class="save-file-text">选择存档文件导入 (.json / .txt)</span>
+          <input id="save-file-input" class="save-file-input" type="file" accept=".json,.txt,application/json,text/plain" />
+        </label>
+        <textarea
+          id="save-import-input"
+          class="save-code-box save-code-input"
+          rows="3"
+          placeholder="长按或粘贴 JOYM1:... 存档码，或粘贴导出的 JSON 内容"
+          aria-label="粘贴存档码或 JSON"
+          spellcheck="false"
+        ></textarea>
+        <div class="save-btn-row">
+          <button id="btn-paste-clipboard" class="btn-secondary save-btn-main" type="button">📋 读取剪贴板</button>
+          <button id="btn-verify-import" class="btn-primary save-btn-main" type="button">🔍 校验并预览存档</button>
+        </div>
+        <p id="save-import-error" class="save-error-box" role="alert" hidden></p>
+        <div id="save-import-preview" class="save-preview-card" hidden>
+          <div class="save-preview-head">✓ 校验通过 · 待导入存档概览</div>
+          <div id="save-preview-body" class="save-preview-grid"></div>
+          <div class="save-btn-row save-preview-actions">
+            <button id="btn-cancel-import" class="btn-secondary" type="button">取消</button>
+            <button id="btn-confirm-import" class="btn-amber save-btn-main" type="button">确认覆盖当前存档</button>
+          </div>
+        </div>
+      </section>
+    `,
+      true,
+    );
+
+    const exportBox = document.getElementById('save-export-code') as HTMLTextAreaElement | null;
+    const exportMsg = document.getElementById('save-export-msg') as HTMLElement | null;
+    const fileInput = document.getElementById('save-file-input') as HTMLInputElement | null;
+    const importBox = document.getElementById('save-import-input') as HTMLTextAreaElement | null;
+    const importErr = document.getElementById('save-import-error') as HTMLElement | null;
+    const previewCard = document.getElementById('save-import-preview') as HTMLElement | null;
+    const previewBody = document.getElementById('save-preview-body') as HTMLElement | null;
+
+    let pendingImport: Extract<ParseSaveResult, { ok: true }> | null = null;
+
+    const setExportMsg = (msg: string, isWarn = false) => {
+      if (!exportMsg) return;
+      exportMsg.textContent = msg;
+      exportMsg.classList.toggle('is-warn', isWarn);
+      exportMsg.hidden = false;
+    };
+
+    const clearImportFeedback = () => {
+      pendingImport = null;
+      if (importErr) {
+        importErr.textContent = '';
+        importErr.hidden = true;
+      }
+      if (previewCard) previewCard.hidden = true;
+    };
+
+    const showImportError = (msg: string) => {
+      pendingImport = null;
+      if (previewCard) previewCard.hidden = true;
+      if (importErr) {
+        importErr.textContent = msg;
+        importErr.hidden = false;
+      }
+    };
+
+    const runValidateAndPreview = (rawText: string) => {
+      const res = parseSaveInput(rawText);
+      if (!res.ok) {
+        this.sound.playInvalid();
+        showImportError(res.error);
+        return;
+      }
+      pendingImport = res;
+      if (importErr) importErr.hidden = true;
+      if (previewBody) {
+        const expTime = formatExportTime(res.envelope.exportedAt);
+        previewBody.innerHTML = `
+          <div class="save-preview-item"><span>导出时间</span><strong>${expTime}</strong></div>
+          <div class="save-preview-item"><span>目标关卡</span><strong>第 ${res.summary.currentLevel} 关（已解锁至第 ${res.summary.highestUnlockedLevel} 关）</strong></div>
+          <div class="save-preview-item"><span>已获总星数</span><strong>★ ${res.summary.totalStars}</strong></div>
+          <div class="save-preview-item"><span>锦囊道具</span><strong>${res.summary.totalTools} 个</strong></div>
+        `;
+      }
+      if (previewCard) {
+        previewCard.hidden = false;
+        previewCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+      this.sound.playSelect();
+    };
+
+    document.getElementById('m-close')?.addEventListener('click', () => this.closeModal());
+
+    exportBox?.addEventListener('click', () => {
+      exportBox.focus();
+      exportBox.select();
+      exportBox.setSelectionRange(0, exportBox.value.length);
+    });
+
+    document.getElementById('btn-select-save-code')?.addEventListener('click', () => {
+      if (!exportBox) return;
+      exportBox.focus();
+      exportBox.select();
+      exportBox.setSelectionRange(0, exportBox.value.length);
+      this.sound.playSelect();
+      setExportMsg('已全选存档码，可手动复制');
+    });
+
+    document.getElementById('btn-copy-save-code')?.addEventListener('click', () => {
+      void copyTextWithFallback(saveCode, exportBox).then((ok) => {
+        if (ok) {
+          this.sound.playSelect();
+          setExportMsg('✓ 存档码已复制到剪贴板，去另一台设备粘贴即可恢复');
+        } else {
+          setExportMsg('当前浏览器限制自动复制，已为你选中上方文本框，请长按复制', true);
+          if (exportBox) {
+            exportBox.focus();
+            exportBox.select();
+            exportBox.setSelectionRange(0, exportBox.value.length);
+          }
+        }
+      });
+    });
+
+    document.getElementById('btn-export-save-file')?.addEventListener('click', () => {
+      const filename = downloadSaveFile(envelope);
+      this.sound.playSelect();
+      setExportMsg(`✓ 已导出存档文件：${filename}`);
+    });
+
+    fileInput?.addEventListener('change', () => {
+      const file = fileInput.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = typeof reader.result === 'string' ? reader.result : '';
+        if (importBox) importBox.value = text.trim();
+        runValidateAndPreview(text);
+      };
+      reader.onerror = () => {
+        showImportError('读取所选文件失败，请确认文件完整后重试');
+      };
+      reader.readAsText(file, 'utf-8');
+      fileInput.value = '';
+    });
+
+    importBox?.addEventListener('input', () => {
+      if (pendingImport || (importErr && !importErr.hidden)) {
+        clearImportFeedback();
+      }
+    });
+
+    document.getElementById('btn-paste-clipboard')?.addEventListener('click', () => {
+      void readClipboardWithFallback().then((res) => {
+        if (!res.ok) {
+          showImportError(res.reason);
+          importBox?.focus();
+          return;
+        }
+        if (importBox) importBox.value = res.text.trim();
+        runValidateAndPreview(res.text);
+      });
+    });
+
+    document.getElementById('btn-verify-import')?.addEventListener('click', () => {
+      runValidateAndPreview(importBox?.value ?? '');
+    });
+
+    document.getElementById('btn-cancel-import')?.addEventListener('click', () => {
+      clearImportFeedback();
+      this.sound.playSelect();
+    });
+
+    document.getElementById('btn-confirm-import')?.addEventListener('click', () => {
+      if (!pendingImport) return;
+      this.applyImportedSave(pendingImport.data);
+    });
   }
 
   private openRestartConfirmModal(): void {

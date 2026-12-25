@@ -194,6 +194,9 @@ export class BoardRenderer {
     const boardH = this.cellSize * this.board.config.rows;
     this.padX = Math.floor((size - boardW) / 2);
     this.padY = Math.floor((size - extraBottom - boardH) / 2) + (compact ? 2 : 4);
+    if (this.displayGrid.length > 0) {
+      this.render(this.now || performance.now());
+    }
   }
 
   clientToCell(clientX: number, clientY: number): Pos | null {
