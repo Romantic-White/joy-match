@@ -16,6 +16,7 @@ export type ObstacleSoundKind = 'ice' | 'crate' | 'vine';
 export type LineBlastVariant = 'single' | 'cross' | 'giant';
 export type BombBlastVariant = 'normal' | 'pulse2' | 'mega';
 export type RainbowComboVariant = 'single' | 'combo' | 'mega';
+export type SeekerSoundVariant = 'single' | 'triple' | 'combo';
 
 interface ToneSpec {
   freq: number;
@@ -1022,6 +1023,79 @@ export class SoundEngine {
       q: 1.6,
       gain: isMega ? 0.095 : 0.068,
       attack: 0.05,
+      warm: false,
+      decorative: true,
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6e. Seeker Butterfly Launch — airy fluttering wings + bright jade chime arc
+  // ---------------------------------------------------------------------------
+  playSeekerLaunch(variant: SeekerSoundVariant = 'single'): void {
+    if (!this.allowTrigger('seeker_launch', 0.06)) return;
+    const isMulti = variant !== 'single';
+
+    // Delicate fluttering wing puffs
+    const flaps = variant === 'triple' ? 5 : 3;
+    for (let i = 0; i < flaps; i++) {
+      const delay = i * 0.042;
+      this.playNoise({
+        duration: 0.048,
+        delay,
+        filterType: 'bandpass',
+        startFreq: 1450 + i * 240,
+        endFreq: 2600 + i * 280,
+        q: 2.2,
+        gain: 0.075,
+        attack: 0.01,
+        pan: (i % 2 === 0 ? -1 : 1) * 0.2,
+        warm: false,
+        decorative: i >= 2,
+      });
+    }
+
+    // Uplifting jade-chime flight arc
+    const notes =
+      variant === 'triple'
+        ? [659.25, 783.99, 987.77, 1318.51, 1567.98]
+        : isMulti
+          ? [659.25, 880.0, 1174.66, 1567.98]
+          : [659.25, 987.77, 1318.51];
+    notes.forEach((freq, i) => {
+      this.playPluckOrChime({
+        freq,
+        duration: i === notes.length - 1 ? 0.34 : 0.2,
+        delay: i * 0.048,
+        gain: i === notes.length - 1 ? 0.12 : 0.095,
+        overtoneRatio: 2.0,
+        overtoneGain: 0.34,
+        pan: -0.22 + (i / Math.max(1, notes.length - 1)) * 0.44,
+        decorative: i > 0 && i < notes.length - 1,
+      });
+    });
+  }
+
+  /** Victory Remaining-Moves Finale firework pop + rising chime */
+  playWinBonusPop(step: number): void {
+    if (!this.allowTrigger('win_bonus', 0.06)) return;
+    const idx = Math.min(MATCH_SCALE.length - 1, Math.max(0, step));
+    const freq = MATCH_SCALE[idx];
+    this.playPluckOrChime({
+      freq,
+      duration: 0.28,
+      gain: 0.125,
+      overtoneRatio: 2.0,
+      overtoneGain: 0.36,
+      pan: ((step % 2 === 0 ? -1 : 1) * 0.2),
+    });
+    this.playNoise({
+      duration: 0.075,
+      filterType: 'bandpass',
+      startFreq: 1600,
+      endFreq: 3800,
+      q: 1.8,
+      gain: 0.065,
+      attack: 0.008,
       warm: false,
       decorative: true,
     });

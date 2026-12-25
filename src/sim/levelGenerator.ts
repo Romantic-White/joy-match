@@ -216,8 +216,8 @@ export function generateLevel(rawLevel: number): LevelConfig {
   const rows = 8;
   const cols = 8;
 
-  // Every 5th level after level 5 is a breezy 5-color "Harvest / 丰收关"
-  const isHarvest = level >= 10 && level % 5 === 0;
+  // Every 5th level (5, 10, 15...) is a 5-color "赏花特辑关" with +1 bonus tool on clear!
+  const isHarvest = level % 5 === 0;
 
   // Choose template deterministically with gentle early onboarding
   let template: BoardTemplate;
@@ -256,7 +256,7 @@ export function generateLevel(rawLevel: number): LevelConfig {
   let introTip: string | undefined;
 
   if (level === 1) {
-    introTip = '相邻滑动或点击交换，凑齐3个相同果花即可消除；4连/5连合成特效，特效直接与相邻果花滑动即可在目标格引爆！';
+    introTip = '相邻滑动或点击交换，3连消除；4连/田字2×2/5连合成特效，直接滑动特效即可在目标格引爆！';
   } else if (level === 2) {
     useIce = true;
     introTip = '新元素「薄冰」：在冰格上完成消除或用特效击中，即可融化冰层。';
@@ -266,15 +266,15 @@ export function generateLevel(rawLevel: number): LevelConfig {
   } else if (level === 4) {
     useVine = true;
     useIce = true;
-    introTip = '新元素「藤蔓锁」：被藤蔓缠住的果花无法移动，与同色果花连消即可解开。';
+    introTip = '新元素「藤蔓锁」：被藤蔓缠住的果花无法移动，与同色果花连消或用灵蝶即可解开。';
   } else if (level === 5) {
     useSachet = true;
-    introTip = '新元素「金香囊」：消除下方果花，让香囊一路落到金色出口箭头即可收集！';
+    introTip = '✿ 赏花特辑关（过关赠 +1 锦囊道具）：消除下方果花，让金香囊落到金色出口即可收集！';
   } else if (level === 6) {
     useIce = true;
     useThickIce = true;
     useCrate = true;
-    introTip = '新元素「双层厚冰」：厚冰需要消除两次才会完全融化，善用特效组合更轻松！';
+    introTip = '新元素「双层厚冰」：厚冰需要消除两次才会完全融化，2×2 田字灵蝶可精准追踪击破！';
   } else if (level === 7) {
     useSachet = true;
     useVine = true;
@@ -287,7 +287,7 @@ export function generateLevel(rawLevel: number): LevelConfig {
     useIce = rng.next() < 0.6;
     useThickIce = useIce && rng.next() < 0.4;
     useSachet = !useIce;
-    introTip = '丰收休闲关：5色果花更容易触发连消与超级特效组合，尽情畅享！';
+    introTip = '✿ 赏花特辑关：5色果花更容易触发连消与超级特效，过关额外赠送 +1 锦囊道具！';
   } else {
     // Infinite procedural mix (1 to 3 active obstacle mechanics so boards never feel cluttered)
     const pool: Array<'ice' | 'crate' | 'vine' | 'sachet'> = ['ice', 'crate', 'vine', 'sachet'];

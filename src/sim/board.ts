@@ -10,6 +10,7 @@ import type {
   ObstacleHitInfo,
   PoppedTileInfo,
   Pos,
+  SeekerFlight,
   SpawnMove,
   SpecialType,
   Tile,
@@ -18,7 +19,7 @@ import type {
 } from './types.ts';
 
 interface MatchRun {
-  orientation: 'h' | 'v';
+  orientation: 'h' | 'v' | 'sq';
   color: TileColor;
   cells: Pos[];
 }
@@ -30,6 +31,7 @@ interface MatchCluster {
   maxV: number;
   hasH: boolean;
   hasV: boolean;
+  hasSquare: boolean;
   intersection?: Pos;
 }
 
@@ -178,6 +180,18 @@ export class MatchBoard {
         ) {
           forbidden.add(grid[r - 1][c].tile!.color);
         }
+        // Check 2x2 square above-left
+        if (
+          r >= 1 &&
+          c >= 1 &&
+          grid[r - 1][c].tile?.kind === 'normal' &&
+          grid[r][c - 1].tile?.kind === 'normal' &&
+          grid[r - 1][c - 1].tile?.kind === 'normal' &&
+          grid[r - 1][c].tile!.color === grid[r][c - 1].tile!.color &&
+          grid[r - 1][c].tile!.color === grid[r - 1][c - 1].tile!.color
+        ) {
+          forbidden.add(grid[r - 1][c].tile!.color);
+        }
 
         const choices: TileColor[] = [];
         for (let colIdx = 0; colIdx < colorCount; colIdx++) {
@@ -289,10 +303,10 @@ export class MatchBoard {
   }
 
   private isSingleSpecialSwap(tA: Tile, tB: Tile): boolean {
-    const aSingle = tA.special === 'striped_h' || tA.special === 'striped_v' || tA.special === 'bomb';
-    const bSingle = tB.special === 'striped_h' || tB.special === 'striped_v' || tB.special === 'bomb';
-    if (aSingle && tB.kind === 'normal' && tB.special === 'none') return true;
-    if (bSingle && tA.kind === 'normal' && tA.special === 'none') return true;
+    const isSingle = (s: SpecialType) =>
+      s === 'striped_h' || s === 'striped_v' || s === 'bomb' || s === 'seeker';
+    if (isSingle(tA.special) && tB.kind === 'normal' && tB.special === 'none') return true;
+    if (isSingle(tB.special) && tA.kind === 'normal' && tA.special === 'none') return true;
     return false;
   }
 
@@ -434,8 +448,6 @@ export class MatchBoard {
     // Check win/loss before auto-shuffle
     if (this.areGoalsComplete()) {
       this.status = 'won';
-      // Remaining moves bonus!
-      this.score += this.movesLeft * 150;
       return;
     }
 
@@ -451,6 +463,175 @@ export class MatchBoard {
         events.push({ type: 'shuffle', moves, auto: true });
       }
     }
+  }
+
+  /**
+   * Victory Remaining-Moves Finale ("清欢盛放结算"):
+   * Turns remaining moves into firework rockets/bombs on random normal tiles and detonates them
+   * for crisp celebratory score surges (capped at 6 visual launches so total duration stays ~1.6-2.1s).
+   */
+  runVictoryBonus(): BoardEvent[] {
+    if (this.status !== 'won' || this.movesLeft <= 0) return [];
+
+    const totalRemaining = this.movesLeft;
+    const events: BoardEvent[] = [];
+
+    const candidates: Pos[] = [];
+    for (let r = 0; r < this.config.rows; r++) {
+      for (let c = 0; c < this.config.cols; c++) {
+        const cell = this.grid[r][c];
+        if (
+          cell.playable &&
+          cell.crate === 0 &&
+          !cell.vine &&
+          cell.tile &&
+          cell.tile.kind === 'normal' &&
+          cell.tile.special === 'none'
+        ) {
+          candidates.push({ r, c });
+        }
+      }
+    }
+    this.rng.shuffle(candidates);
+
+    const visualSteps = Math.min(totalRemaining, 6, candidates.length);
+    const chosen: Array<{ pos: Pos; special: 'striped_h' | 'striped_v' | 'bomb' }> = [];
+    const specialsCycle: Array<'striped_h' | 'striped_v' | 'bomb'> = ['striped_h', 'striped_v', 'bomb'];
+
+    for (let i = 0; i < visualSteps; i++) {
+      const pos = candidates[i];
+      const special = specialsCycle[(i + this.rng.nextInt(3)) % 3];
+      const movesConsumed =
+        i === visualSteps - 1
+          ? this.movesLeft
+          : Math.max(1, Math.floor(totalRemaining / visualSteps));
+      this.movesLeft = Math.max(0, this.movesLeft - movesConsumed);
+      const bonusDelta = movesConsumed * 180;
+      this.score += bonusDelta;
+
+      const tile = this.grid[pos.r][pos.c].tile;
+      if (tile) {
+        tile.special = special;
+      }
+      chosen.push({ pos, special });
+      events.push({
+        type: 'win_bonus_convert',
+        pos,
+        special,
+        movesLeftAfter: this.movesLeft,
+        scoreDelta: bonusDelta,
+      });
+    }
+
+    if (this.movesLeft > 0) {
+      this.score += this.movesLeft * 180;
+      this.movesLeft = 0;
+    }
+
+    for (const item of chosen) {
+      const tile = this.grid[item.pos.r][item.pos.c].tile;
+      if (!tile || tile.special === 'none') continue;
+      this.detonatePositions([item.pos], events, 2);
+    }
+
+    const fall = this.applyGravityAndRefill();
+    if (fall) events.push(fall);
+    return events;
+  }
+
+  /** Pick highest-value priority targets for Seeker (灵蝶) homing strikes */
+  private pickSeekerTargets(count: number, excludeKeys: Set<string>): Pos[] {
+    const { rows, cols } = this.config;
+    const needIce = this.goals.some((g) => g.type === 'ice' && g.current < g.target);
+    const needCrate = this.goals.some((g) => g.type === 'crate' && g.current < g.target);
+    const needVine = this.goals.some((g) => g.type === 'vine' && g.current < g.target);
+    const needSachet = this.goals.some((g) => g.type === 'sachet' && g.current < g.target);
+    const neededColors = new Set<TileColor>();
+    for (const g of this.goals) {
+      if (g.type === 'color' && g.color !== undefined && g.current < g.target) {
+        neededColors.add(g.color);
+      }
+    }
+
+    const tier1Obstacles: Pos[] = [];
+    const tier1SachetSupport: Pos[] = [];
+    const tier1Colors: Pos[] = [];
+    const tier2Obstacles: Pos[] = [];
+    const tier3Normal: Pos[] = [];
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const cell = this.grid[r][c];
+        if (!cell.playable) continue;
+        const k = posKey(r, c);
+        if (excludeKeys.has(k)) continue;
+        if (cell.tile?.kind === 'sachet') continue;
+
+        const isGoalObstacle =
+          (needCrate && cell.crate > 0) ||
+          (needVine && cell.vine) ||
+          (needIce && cell.ice > 0);
+
+        if (isGoalObstacle) {
+          tier1Obstacles.push({ r, c });
+          continue;
+        }
+
+        if (needSachet && r > 0 && this.grid[r - 1][c].tile?.kind === 'sachet') {
+          tier1SachetSupport.push({ r, c });
+          continue;
+        }
+
+        if (cell.crate > 0 || cell.vine || cell.ice > 0) {
+          tier2Obstacles.push({ r, c });
+          continue;
+        }
+
+        if (cell.tile && cell.tile.kind === 'normal') {
+          if (neededColors.has(cell.tile.color)) {
+            tier1Colors.push({ r, c });
+          } else {
+            tier3Normal.push({ r, c });
+          }
+        }
+      }
+    }
+
+    const buckets = [tier1Obstacles, tier1SachetSupport, tier1Colors, tier2Obstacles, tier3Normal];
+    const picked: Pos[] = [];
+    const pickedKeys = new Set<string>(excludeKeys);
+
+    for (const bucket of buckets) {
+      if (picked.length >= count) break;
+      this.rng.shuffle(bucket);
+      for (const p of bucket) {
+        if (picked.length >= count) break;
+        const k = posKey(p.r, p.c);
+        if (!pickedKeys.has(k)) {
+          pickedKeys.add(k);
+          picked.push(p);
+        }
+      }
+    }
+    return picked;
+  }
+
+  private collectCrossNeighbors(origin: Pos): Pos[] {
+    const out: Pos[] = [origin];
+    const dirs = [
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+    ];
+    for (const [dr, dc] of dirs) {
+      const nr = origin.r + dr;
+      const nc = origin.c + dc;
+      if (this.inBounds(nr, nc) && this.grid[nr][nc].playable) {
+        out.push({ r: nr, c: nc });
+      }
+    }
+    return out;
   }
 
   private incrementGoal(type: LevelGoal['type'], color: TileColor | undefined, delta: number): void {
@@ -599,6 +780,140 @@ export class MatchBoard {
       } else {
         this.detonatePositions(targets, events, 1);
       }
+      return;
+    }
+
+    // 6b. Rainbow + Seeker → Convert all tiles of that color to Seekers & launch swarm!
+    if ((specA === 'rainbow' && specB === 'seeker') || (specB === 'rainbow' && specA === 'seeker')) {
+      const otherTile = specA === 'rainbow' ? tB : tA;
+      const targetColor = otherTile.color;
+      const converted: Array<{ pos: Pos; special: SpecialType }> = [];
+      const origins: Pos[] = [];
+
+      this.consumeComboPair(a, b, events);
+
+      for (let r = 0; r < this.config.rows; r++) {
+        for (let c = 0; c < this.config.cols; c++) {
+          const cell = this.grid[r][c];
+          if (cell.playable && cell.tile && cell.tile.kind === 'normal' && cell.tile.color === targetColor) {
+            cell.tile.special = 'seeker';
+            converted.push({ pos: { r, c }, special: 'seeker' });
+            origins.push({ r, c });
+          }
+        }
+      }
+
+      events.push({
+        type: 'combo_fx',
+        fx: 'rainbow_seeker',
+        origin: specA === 'rainbow' ? a : b,
+        partner: specA === 'rainbow' ? b : a,
+        color: targetColor,
+        targets: origins,
+        converted,
+        label: '彩球灵蝶 · 漫天飞鸢！',
+      });
+
+      if (origins.length === 0) {
+        const fallbackTargets = this.pickSeekerTargets(3, new Set([posKey(a.r, a.c), posKey(b.r, b.c)]));
+        const flights: SeekerFlight[] = fallbackTargets.map((to) => ({ from: center, to, payload: 'none' }));
+        events.push({ type: 'combo_fx', fx: 'seeker_triple', origin: center, targets: fallbackTargets, flights });
+        this.blastCellSet(fallbackTargets, events, 1, 1, false);
+      } else {
+        this.detonatePositions(origins, events, 1);
+      }
+      return;
+    }
+
+    // 6c. Seeker + Seeker → Triple Butterfly Precision Strike!
+    if (specA === 'seeker' && specB === 'seeker') {
+      const cross = this.collectCrossNeighbors(center);
+      const exclude = new Set<string>([posKey(a.r, a.c), posKey(b.r, b.c)]);
+      const homingTargets = this.pickSeekerTargets(3, exclude);
+      const flights: SeekerFlight[] = homingTargets.map((to) => ({ from: center, to, payload: 'none' }));
+
+      events.push({
+        type: 'combo_fx',
+        fx: 'seeker_triple',
+        origin: center,
+        partner: a,
+        targets: homingTargets,
+        flights,
+        label: '三蝶齐飞 · 精准打击！',
+      });
+
+      this.consumeComboPair(a, b, events);
+      const allTargets = new Map<string, Pos>();
+      for (const p of [...cross, ...homingTargets]) allTargets.set(posKey(p.r, p.c), p);
+      this.blastCellSet(Array.from(allTargets.values()), events, 1, 1, false);
+      return;
+    }
+
+    // 6d. Seeker + Striped → Carry line-blast arrow to priority target & fire whole row/col there!
+    if ((specA === 'seeker' && isStriped(specB)) || (specB === 'seeker' && isStriped(specA))) {
+      const stripeDir: 'striped_h' | 'striped_v' =
+        specA === 'striped_h' || specB === 'striped_h' ? 'striped_h' : 'striped_v';
+      const exclude = new Set<string>([posKey(a.r, a.c), posKey(b.r, b.c)]);
+      const picked = this.pickSeekerTargets(1, exclude);
+      const dest = picked[0] ?? center;
+
+      const lineTargets: Pos[] = [];
+      if (stripeDir === 'striped_h') {
+        for (let c = 0; c < this.config.cols; c++) {
+          if (this.grid[dest.r][c].playable) lineTargets.push({ r: dest.r, c });
+        }
+      } else {
+        for (let r = 0; r < this.config.rows; r++) {
+          if (this.grid[r][dest.c].playable) lineTargets.push({ r, c: dest.c });
+        }
+      }
+
+      events.push({
+        type: 'combo_fx',
+        fx: 'seeker_striped',
+        origin: center,
+        partner: a,
+        targets: [dest],
+        flights: [{ from: center, to: dest, payload: stripeDir }],
+        label: '灵蝶携箭 · 精准清行！',
+      });
+
+      this.consumeComboPair(a, b, events);
+      events.push({ type: 'combo_fx', fx: stripeDir, origin: dest, targets: lineTargets });
+      this.blastCellSet(lineTargets, events, 1, 1, false);
+      return;
+    }
+
+    // 6e. Seeker + Bomb → Carry bomb to priority target & blast 3x3 there!
+    if ((specA === 'seeker' && specB === 'bomb') || (specB === 'seeker' && specA === 'bomb')) {
+      const exclude = new Set<string>([posKey(a.r, a.c), posKey(b.r, b.c)]);
+      const picked = this.pickSeekerTargets(1, exclude);
+      const dest = picked[0] ?? center;
+
+      const areaTargets: Pos[] = [];
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const nr = dest.r + dr;
+          const nc = dest.c + dc;
+          if (this.inBounds(nr, nc) && this.grid[nr][nc].playable) {
+            areaTargets.push({ r: nr, c: nc });
+          }
+        }
+      }
+
+      events.push({
+        type: 'combo_fx',
+        fx: 'seeker_bomb',
+        origin: center,
+        partner: a,
+        targets: [dest],
+        flights: [{ from: center, to: dest, payload: 'bomb' }],
+        label: '灵蝶携弹 · 精准爆破！',
+      });
+
+      this.consumeComboPair(a, b, events);
+      events.push({ type: 'combo_fx', fx: 'bomb', origin: dest, targets: areaTargets });
+      this.blastCellSet(areaTargets, events, 1, 1, false);
       return;
     }
 
@@ -802,6 +1117,22 @@ export class MatchBoard {
         if (!isSecondPulse) {
           newlyPrimed.push(p);
         }
+      } else if (spec === 'seeker') {
+        // Cross micro-burst around origin + homing flight to 1 priority target!
+        const cross = this.collectCrossNeighbors(p);
+        const exclude = new Set<string>(blastMap.keys());
+        exclude.add(posKey(p.r, p.c));
+        const homing = this.pickSeekerTargets(1, exclude);
+        const flights: SeekerFlight[] = homing.map((to) => ({ from: p, to, payload: 'none' }));
+        for (const cp of cross) targets.push(cp);
+        for (const hp of homing) targets.push(hp);
+        events.push({
+          type: 'combo_fx',
+          fx: 'seeker_launch',
+          origin: p,
+          targets: homing.length > 0 ? homing : cross,
+          flights,
+        });
       } else if (spec === 'rainbow') {
         const chosenColor = this.pickBestRainbowAutoColor();
         for (let r = 0; r < this.config.rows; r++) {
@@ -982,6 +1313,20 @@ export class MatchBoard {
             }
           }
           events.push({ type: 'combo_fx', fx: 'bomb', origin: sp, targets: area });
+        } else if (t.special === 'seeker') {
+          const cross = this.collectCrossNeighbors(sp);
+          const exclude = new Set<string>(extraTargets.keys());
+          exclude.add(posKey(sp.r, sp.c));
+          const homing = this.pickSeekerTargets(1, exclude);
+          for (const cp of cross) extraTargets.set(posKey(cp.r, cp.c), cp);
+          for (const hp of homing) extraTargets.set(posKey(hp.r, hp.c), hp);
+          events.push({
+            type: 'combo_fx',
+            fx: 'seeker_launch',
+            origin: sp,
+            targets: homing.length > 0 ? homing : cross,
+            flights: homing.map((to) => ({ from: sp, to, payload: 'none' as const })),
+          });
         }
       }
       if (extraTargets.size > 0) {
@@ -1133,6 +1478,45 @@ export class MatchBoard {
       }
     }
 
+    // 2x2 square matches (田字四消 → 灵蝶追踪特效)
+    for (let r = 0; r < rows - 1; r++) {
+      for (let c = 0; c < cols - 1; c++) {
+        const c00 = this.grid[r][c];
+        const c01 = this.grid[r][c + 1];
+        const c10 = this.grid[r + 1][c];
+        const c11 = this.grid[r + 1][c + 1];
+        const sqCells = [c00, c01, c10, c11];
+        if (
+          sqCells.every(
+            (cell) =>
+              cell.playable &&
+              cell.crate === 0 &&
+              cell.tile !== null &&
+              cell.tile.kind === 'normal' &&
+              cell.tile.special !== 'rainbow',
+          )
+        ) {
+          const color = c00.tile!.color;
+          if (
+            c01.tile!.color === color &&
+            c10.tile!.color === color &&
+            c11.tile!.color === color
+          ) {
+            runs.push({
+              orientation: 'sq',
+              color,
+              cells: [
+                { r, c },
+                { r, c: c + 1 },
+                { r: r + 1, c },
+                { r: r + 1, c: c + 1 },
+              ],
+            });
+          }
+        }
+      }
+    }
+
     if (runs.length === 0) return [];
 
     // Merge intersecting runs of the same color into clusters
@@ -1166,6 +1550,7 @@ export class MatchBoard {
       let maxV = 0;
       let hasH = false;
       let hasV = false;
+      let hasSquare = false;
       const hKeys = new Set<string>();
       let intersection: Pos | undefined;
 
@@ -1174,9 +1559,11 @@ export class MatchBoard {
           hasH = true;
           maxH = Math.max(maxH, run.cells.length);
           for (const p of run.cells) hKeys.add(posKey(p.r, p.c));
-        } else {
+        } else if (run.orientation === 'v') {
           hasV = true;
           maxV = Math.max(maxV, run.cells.length);
+        } else {
+          hasSquare = true;
         }
       }
       if (hasH && hasV) {
@@ -1200,6 +1587,7 @@ export class MatchBoard {
         maxV,
         hasH,
         hasV,
+        hasSquare,
         intersection,
       });
     }
@@ -1231,6 +1619,8 @@ export class MatchBoard {
         special = 'striped_h';
       } else if (cluster.maxV === 4) {
         special = 'striped_v';
+      } else if (cluster.hasSquare) {
+        special = 'seeker';
       }
 
       if (special !== 'none') {
@@ -1568,6 +1958,7 @@ export class MatchBoard {
         if (cl.maxH >= 5 || cl.maxV >= 5) score += 80;
         else if (cl.hasH && cl.hasV) score += 55;
         else if (cl.maxH === 4 || cl.maxV === 4) score += 35;
+        else if (cl.hasSquare) score += 30;
 
         // Bonus for clearing ice, vines, or goal colors
         for (const p of cl.cells) {

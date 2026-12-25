@@ -1,6 +1,6 @@
 export type TileColor = 0 | 1 | 2 | 3 | 4 | 5;
 
-export type SpecialType = 'none' | 'striped_h' | 'striped_v' | 'bomb' | 'rainbow';
+export type SpecialType = 'none' | 'striped_h' | 'striped_v' | 'bomb' | 'rainbow' | 'seeker';
 
 export type TileKind = 'normal' | 'sachet';
 
@@ -85,7 +85,18 @@ export type ComboFxType =
   | 'rainbow_color'
   | 'rainbow_striped'
   | 'rainbow_bomb'
-  | 'rainbow_rainbow';
+  | 'rainbow_rainbow'
+  | 'seeker_launch'
+  | 'seeker_triple'
+  | 'seeker_striped'
+  | 'seeker_bomb'
+  | 'rainbow_seeker';
+
+export interface SeekerFlight {
+  from: Pos;
+  to: Pos;
+  payload?: 'none' | 'striped_h' | 'striped_v' | 'bomb';
+}
 
 export interface PoppedTileInfo {
   r: number;
@@ -126,7 +137,15 @@ export type BoardEvent =
       color?: TileColor;
       targets: Pos[];
       converted?: Array<{ pos: Pos; special: SpecialType }>;
+      flights?: SeekerFlight[];
       label?: string;
+    }
+  | {
+      type: 'win_bonus_convert';
+      pos: Pos;
+      special: 'striped_h' | 'striped_v' | 'bomb';
+      movesLeftAfter: number;
+      scoreDelta: number;
     }
   | {
       type: 'clear';

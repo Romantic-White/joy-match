@@ -41,9 +41,14 @@ class JoyMatchApp {
   private renderer: BoardRenderer;
 
   private displayScore = 0;
+  private displayMoves = 0;
   private displayGoals: LevelGoal[] = [];
   private levelToken = 0;
   private hammerMode = false;
+  private inVictoryFinale = false;
+  private modalDismissable = true;
+  private lastWinBonusTool: ToolKey | null = null;
+  private bonusPopIndex = 0;
   private dragStart: { pos: Pos; x: number; y: number; pointerId: number } | null = null;
   private idleTimer: number | null = null;
   private bannerTimer: number | null = null;
@@ -93,13 +98,22 @@ class JoyMatchApp {
     this.sound = new SoundEngine(this.save.muted);
     this.applyPreferences();
 
-    const previewParam = new URLSearchParams(window.location.search).get('preview');
+    const urlParams = new URLSearchParams(window.location.search);
+    const previewParam = urlParams.get('preview');
     const previewLevel = previewParam ? Number.parseInt(previewParam, 10) : NaN;
     const startLevel =
       Number.isFinite(previewLevel) && previewLevel >= 1
         ? previewLevel
         : Math.min(this.save.currentLevel, this.save.highestUnlockedLevel);
     this.board = new MatchBoard(generateLevel(startLevel));
+    if (urlParams.get('demo') === 'seeker') {
+      const c1 = this.board.grid[3][3];
+      const c2 = this.board.grid[3][4];
+      const c3 = this.board.grid[4][3];
+      if (c1?.playable && c1.crate === 0 && !c1.vine && c1.tile) c1.tile.special = 'seeker';
+      if (c2?.playable && c2.crate === 0 && !c2.vine && c2.tile) c2.tile.special = 'striped_h';
+      if (c3?.playable && c3.crate === 0 && !c3.vine && c3.tile) c3.tile.special = 'bomb';
+    }
     this.syncDisplayCounters();
     this.renderer = new BoardRenderer(this.canvas, this.board);
 
@@ -158,7 +172,7 @@ class JoyMatchApp {
     });
 
     this.btnHelp.addEventListener('click', () => this.openHelpModal());
-    this.btnRestart.addEventListener('click', () => this.loadLevel(this.board.config.level));
+    this.btnRestart.addEventListener('click', () => this.openRestartConfirmModal());
 
     // Helper tools
     this.toolHintBtn.addEventListener('click', () => this.triggerHint());
@@ -166,20 +180,25 @@ class JoyMatchApp {
     this.toolHammerBtn.addEventListener('click', () => this.toggleHammerMode());
     this.toolShuffleBtn.addEventListener('click', () => void this.triggerManualShuffle());
 
-    // Modal backdrop dismiss (only for non-result modals)
+    // Modal backdrop dismiss (only for dismissable dialogs such as Help / Level Select / Restart Confirm)
     this.modalBackdrop.addEventListener('click', (e) => {
-      if (e.target === this.modalBackdrop && this.board.status === 'playing') {
+      if (e.target === this.modalBackdrop && this.modalDismissable) {
         this.closeModal();
       }
     });
 
     window.addEventListener('keydown', (e) => {
+      if (this.inVictoryFinale && (e.key === 'Escape' || e.key === ' ' || e.key === 'Enter')) {
+        e.preventDefault();
+        this.renderer.requestSkipPlayback();
+        return;
+      }
       if (e.key === 'Escape') {
         if (this.hammerMode) this.setHammerMode(false);
-        else if (!this.modalBackdrop.hidden && this.board.status === 'playing') this.closeModal();
-      } else if ((e.key === 'h' || e.key === 'H') && this.board.status === 'playing') {
+        else if (!this.modalBackdrop.hidden && this.modalDismissable) this.closeModal();
+      } else if ((e.key === 'h' || e.key === 'H') && this.board.status === 'playing' && this.modalBackdrop.hidden) {
         this.triggerHint();
-      } else if ((e.key === 'z' || e.key === 'Z') && this.board.status === 'playing') {
+      } else if ((e.key === 'z' || e.key === 'Z') && this.board.status === 'playing' && this.modalBackdrop.hidden) {
         this.triggerUndo();
       }
     });
@@ -333,6 +352,8 @@ class JoyMatchApp {
   loadLevel(levelNum: number): void {
     const level = Math.max(1, Math.floor(levelNum));
     this.levelToken++;
+    this.inVictoryFinale = false;
+    this.lastWinBonusTool = null;
     this.closeModal();
     this.setHammerMode(false);
 
@@ -352,6 +373,10 @@ class JoyMatchApp {
   }
 
   private onPointerDown(e: PointerEvent): void {
+    if (this.inVictoryFinale) {
+      this.renderer.requestSkipPlayback();
+      return;
+    }
     if (this.renderer.isAnimating() || this.board.status !== 'playing') return;
     const pos = this.renderer.clientToCell(e.clientX, e.clientY);
     if (!pos) {
@@ -532,6 +557,7 @@ class JoyMatchApp {
 
   private syncDisplayCounters(): void {
     this.displayScore = this.board.score;
+    this.displayMoves = this.board.movesLeft;
     this.displayGoals = this.board.goals.map((g) => ({ ...g }));
   }
 
@@ -547,7 +573,10 @@ class JoyMatchApp {
         g.current = Math.min(g.target, g.current + delta);
       }
     };
-    if (ev.type === 'clear' || ev.type === 'hammer') {
+    if (ev.type === 'win_bonus_convert') {
+      this.displayMoves = ev.movesLeftAfter;
+      this.displayScore += ev.scoreDelta;
+    } else if (ev.type === 'clear' || ev.type === 'hammer') {
       this.displayScore += ev.scoreDelta;
       for (const p of ev.popped) {
         if (p.tile.kind === 'normal' && p.tile.special !== 'rainbow') {
@@ -609,10 +638,16 @@ class JoyMatchApp {
     } else if (ev.type === 'combo_fx') {
       if (ev.fx === 'rainbow_rainbow') {
         this.sound.playRainbowCombo('mega');
-      } else if (ev.fx === 'rainbow_striped' || ev.fx === 'rainbow_bomb') {
+      } else if (ev.fx === 'rainbow_striped' || ev.fx === 'rainbow_bomb' || ev.fx === 'rainbow_seeker') {
         this.sound.playRainbowCombo('combo');
       } else if (ev.fx === 'rainbow_color') {
         this.sound.playRainbowCombo('single');
+      } else if (ev.fx === 'seeker_triple') {
+        this.sound.playSeekerLaunch('triple');
+      } else if (ev.fx === 'seeker_striped' || ev.fx === 'seeker_bomb') {
+        this.sound.playSeekerLaunch('combo');
+      } else if (ev.fx === 'seeker_launch') {
+        this.sound.playSeekerLaunch('single');
       } else if (ev.fx === 'mega_bomb') {
         this.sound.playBombBlast('mega');
       } else if (ev.fx === 'bomb_pulse2') {
@@ -626,6 +661,8 @@ class JoyMatchApp {
       } else {
         this.sound.playLineBlast('single');
       }
+    } else if (ev.type === 'win_bonus_convert') {
+      this.sound.playWinBonusPop(this.bonusPopIndex++);
     } else if (ev.type === 'clear') {
       if (ev.popped.length > 0) {
         this.sound.playMatch(ev.chain);
@@ -649,11 +686,7 @@ class JoyMatchApp {
     this.updateHud();
     if (this.board.status === 'won') {
       this.clearIdleTimer();
-      this.recordWin();
-      this.sound.playWin();
-      window.setTimeout(() => {
-        if (this.levelToken === token) this.openVictoryModal();
-      }, 340);
+      void this.playVictoryFinale(token);
       return;
     }
     if (this.board.status === 'lost') {
@@ -667,6 +700,26 @@ class JoyMatchApp {
     this.resetIdleTimer();
   }
 
+  private async playVictoryFinale(token: number): Promise<void> {
+    if (this.board.movesLeft > 0) {
+      this.inVictoryFinale = true;
+      this.bonusPopIndex = 0;
+      this.showBanner('✨ 清欢盛放！余步化特效（点击可跳过）', 2200);
+      const finaleEvents = this.board.runVictoryBonus();
+      await this.playBoardEvents(finaleEvents);
+      this.inVictoryFinale = false;
+      if (this.levelToken !== token) return;
+    }
+
+    this.syncDisplayCounters();
+    this.recordWin();
+    this.updateHud();
+    this.sound.playWin();
+    window.setTimeout(() => {
+      if (this.levelToken === token) this.openVictoryModal();
+    }, 280);
+  }
+
   private recordWin(): void {
     const lvl = this.board.config.level;
     const key = String(lvl);
@@ -674,6 +727,18 @@ class JoyMatchApp {
     this.save.starsByLevel[key] = Math.max(this.save.starsByLevel[key] || 0, stars);
     this.save.bestScoreByLevel[key] = Math.max(this.save.bestScoreByLevel[key] || 0, this.board.score);
     this.save.highestUnlockedLevel = Math.max(this.save.highestUnlockedLevel, lvl + 1);
+
+    // Every 5th level (赏花特辑关) grants +1 bonus tool on clear!
+    this.lastWinBonusTool = null;
+    if (this.board.config.isHarvest) {
+      const nextTool = this.pickNextToolToRecharge();
+      if (nextTool) {
+        this.save.tools[nextTool] = Math.min(TOOL_CAPS[nextTool], this.save.tools[nextTool] + 1);
+        this.lastWinBonusTool = nextTool;
+        this.flashAwardedTool(nextTool);
+      }
+    }
+
     writeSave(this.save);
   }
 
@@ -716,11 +781,12 @@ class JoyMatchApp {
 
   private updateHud(): void {
     const cfg = this.board.config;
-    this.hudLevelLabel.textContent = `第 ${cfg.level} 关`;
-    this.hudTemplateName.textContent = cfg.isHarvest ? `${cfg.templateName} · 丰收` : cfg.templateName;
+    this.btnLevelSelect.classList.toggle('is-blossom-special', cfg.isHarvest);
+    this.hudLevelLabel.textContent = cfg.isHarvest ? `✿ 第 ${cfg.level} 关` : `第 ${cfg.level} 关`;
+    this.hudTemplateName.textContent = cfg.isHarvest ? `${cfg.templateName} · 赏花特辑` : cfg.templateName;
 
-    this.hudMoves.textContent = String(this.board.movesLeft);
-    this.movesBox.classList.toggle('low-moves', this.board.movesLeft <= 5 && this.board.status === 'playing');
+    this.hudMoves.textContent = String(this.displayMoves);
+    this.movesBox.classList.toggle('low-moves', this.displayMoves <= 5 && this.board.status === 'playing');
 
     this.hudScore.textContent = this.displayScore.toLocaleString('zh-CN');
     const maxStarScore = cfg.starThresholds[2];
@@ -743,12 +809,16 @@ class JoyMatchApp {
       .map((g) => {
         const remain = Math.max(0, g.target - g.current);
         const done = remain === 0;
+        const pct = g.target > 0 ? Math.min(100, Math.round((g.current / g.target) * 100)) : 100;
         return `
           <div class="goal-chip ${done ? 'done' : ''}">
             <div class="goal-icon">${getGoalIconSvg(g.type, g.color)}</div>
             <div class="goal-info">
               <span class="goal-name">${this.goalLabel(g)}</span>
-              <span class="goal-remain">${done ? '✓ 已完成' : `剩 ${remain}`}</span>
+              <span class="goal-remain">${done ? '<span class="goal-check">✓</span> 已完成' : `剩 ${remain}`}</span>
+              <div class="goal-progress-track" aria-hidden="true">
+                <div class="goal-progress-fill" style="width: ${pct}%"></div>
+              </div>
             </div>
           </div>
         `;
@@ -785,7 +855,8 @@ class JoyMatchApp {
     this.updateRechargeUi();
   }
 
-  private openModal(html: string): void {
+  private openModal(html: string, dismissable = true): void {
+    this.modalDismissable = dismissable;
     this.modalCard.innerHTML = html;
     this.modalBackdrop.hidden = false;
   }
@@ -795,6 +866,31 @@ class JoyMatchApp {
     this.modalCard.innerHTML = '';
   }
 
+  private openRestartConfirmModal(): void {
+    if (this.renderer.isAnimating() || this.inVictoryFinale) return;
+    const lvl = this.board.config.level;
+    this.openModal(
+      `
+      <div class="modal-header">
+        <h2 class="modal-title"><span class="confirm-emblem" aria-hidden="true">↻</span> 重新开始第 ${lvl} 关？</h2>
+        <button id="m-close" class="modal-close" type="button" aria-label="关闭">✕</button>
+      </div>
+      <p class="confirm-desc">
+        当前剩余步数与已收集进度将重置，是否重开本关？
+      </p>
+      <div class="modal-actions">
+        <button id="m-cancel-restart" class="btn-secondary" type="button">继续本关</button>
+        <button id="m-confirm-restart" class="btn-amber" type="button">确认重玩</button>
+      </div>
+    `,
+      true,
+    );
+
+    document.getElementById('m-close')?.addEventListener('click', () => this.closeModal());
+    document.getElementById('m-cancel-restart')?.addEventListener('click', () => this.closeModal());
+    document.getElementById('m-confirm-restart')?.addEventListener('click', () => this.loadLevel(lvl));
+  }
+
   private openVictoryModal(): void {
     const lvl = this.board.config.level;
     const stars = Math.max(1, this.board.getStars());
@@ -802,12 +898,17 @@ class JoyMatchApp {
     const starHtml = [1, 2, 3]
       .map((i) => `<span class="${i <= stars ? 'lit' : 'dim'}">★</span>`)
       .join('');
+    const blossomBonusHtml = this.lastWinBonusTool
+      ? `<div class="blossom-reward-pill">✿ 赏花特辑关奖励：获赠「${TOOL_LABELS[this.lastWinBonusTool]}」+1</div>`
+      : '';
 
-    this.openModal(`
+    this.openModal(
+      `
       <div class="modal-header">
         <h2 class="modal-title">🎉 第 ${lvl} 关 · 清欢过关！</h2>
       </div>
       <div class="modal-stars" aria-label="获得 ${stars} 颗星">${starHtml}</div>
+      ${blossomBonusHtml}
       <div class="modal-stats">
         <div class="stat-box">
           <span class="stat-label">本关得分</span>
@@ -826,7 +927,9 @@ class JoyMatchApp {
         <button id="m-next-level" class="btn-primary" type="button">进入第 ${lvl + 1} 关 →</button>
         <button id="m-replay" class="btn-secondary" type="button">重玩本关</button>
       </div>
-    `);
+    `,
+      false,
+    );
 
     document.getElementById('m-next-level')?.addEventListener('click', () => this.loadLevel(lvl + 1));
     document.getElementById('m-replay')?.addEventListener('click', () => this.loadLevel(lvl));
@@ -835,18 +938,21 @@ class JoyMatchApp {
   private openLoseModal(): void {
     const lvl = this.board.config.level;
     const canUndoNow = this.save.tools.undo > 0 && this.board.canUndo();
-    this.openModal(`
+    this.openModal(
+      `
       <div class="modal-header">
         <h2 class="modal-title">步数用完啦，差一点就过关！</h2>
       </div>
       <p style="margin: 8px 0 14px; font-size: var(--fs-md); color: var(--ink-muted); line-height: 1.6;">
-        换个思路，善用条纹与炸弹组合就能轻松过关！
+        换个思路，善用条纹、炸弹与 2×2 田字灵蝶组合就能轻松过关！
       </p>
       <div class="modal-actions">
         <button id="m-retry" class="btn-primary" type="button">↻ 重新挑战第 ${lvl} 关</button>
         ${canUndoNow ? `<button id="m-undo-last" class="btn-secondary" type="button">↩ 消耗 1 个撤回返回上一步</button>` : ''}
       </div>
-    `);
+    `,
+      false,
+    );
 
     document.getElementById('m-undo-last')?.addEventListener('click', () => this.triggerUndo());
     document.getElementById('m-retry')?.addEventListener('click', () => this.loadLevel(lvl));
@@ -912,36 +1018,38 @@ class JoyMatchApp {
   private openHelpModal(): void {
     this.openModal(`
       <div class="modal-header">
-        <h2 class="modal-title">清欢玩法与特效图鉴 <span class="version-badge">v0.1.6</span></h2>
+        <h2 class="modal-title">清欢玩法与特效图鉴 <span class="version-badge">v0.1.7</span></h2>
         <button id="m-close" class="modal-close" type="button" aria-label="关闭">✕</button>
       </div>
       <div class="help-section">
         <h3>一、基础消除与特效合成</h3>
         <ul class="help-list">
           <li><strong>三连消除</strong>：点击或滑动交换相邻果花，凑齐 3 个相同即可消除。</li>
+          <li><strong>2×2 田字四消（青玉灵蝶）</strong>：4 个同色果花排成正方形，合成灵蝶！滑动起飞精准击破当前最缺目标或冰/木箱/藤蔓障碍。</li>
           <li><strong>四连直线（条纹果花）</strong>：4 个排成一行或一列生成，与相邻任意普通果花交换即可在目标格清扫整行或整列。</li>
           <li><strong>L / T 形五消（区域炸弹）</strong>：生成金色光环炸弹，与相邻任意普通果花交换即可在目标格连爆两次 3×3 范围！</li>
           <li><strong>五连直线（七彩宝珠）</strong>：与任意果花交换，瞬间清除全盘该颜色果花。</li>
-          <li><strong>自由滑移即爆</strong>：横/竖条纹、区域炸弹、七彩宝珠均无需凑三连，直接与相邻果花滑动即可在目标格引爆；双特效互换更可触发超级组合大招！</li>
+          <li><strong>自由滑移即爆</strong>：灵蝶、横/竖条纹、区域炸弹、七彩宝珠均无需凑三连，直接与相邻果花滑动即可在目标格引爆！</li>
         </ul>
       </div>
       <div class="help-section">
         <h3>二、超级特效两两互换组合</h3>
         <ul class="help-list">
-          <li><strong>条纹 + 条纹</strong>：十字清扫整行与整列。</li>
-          <li><strong>条纹 + 炸弹</strong>：巨型三行 × 三列超级十字清扫！</li>
+          <li><strong>灵蝶 + 灵蝶</strong>：三蝶齐飞，精准打击 3 个关键目标/障碍！</li>
+          <li><strong>灵蝶 + 条纹 / 炸弹</strong>：灵蝶携箭或携弹飞至关键目标格，落地引爆整行/整列或 3×3！</li>
+          <li><strong>条纹 + 条纹 / 炸弹</strong>：十字清行或三行×三列巨型十字清扫！</li>
           <li><strong>炸弹 + 炸弹</strong>：5×5 双倍威力大爆破，直穿厚冰与木箱。</li>
-          <li><strong>彩球 + 条纹 / 炸弹</strong>：把同色果花全部变成条纹或炸弹并连环引爆！</li>
+          <li><strong>彩球 + 灵蝶 / 条纹 / 炸弹</strong>：同色果花全变灵蝶/条纹/炸弹漫天连发！</li>
           <li><strong>彩球 + 彩球</strong>：彩球共振，全屏大清扫！</li>
         </ul>
       </div>
       <div class="help-section">
-        <h3>三、趣味障碍说明</h3>
+        <h3>三、趣味障碍与赏花特辑</h3>
         <ul class="help-list">
           <li><strong>薄冰 / 厚冰</strong>：在冰格上消除 1 次或 2 次即可融化。</li>
-          <li><strong>木箱</strong>：在木箱旁边消除或用特效击中 2 次即可打开。</li>
-          <li><strong>藤蔓锁</strong>：原地匹配同色果花即可剪断藤蔓。</li>
+          <li><strong>木箱 / 藤蔓锁</strong>：木箱旁消除 2 次打开；藤蔓锁原地匹配或用灵蝶即可剪断。</li>
           <li><strong>金香囊</strong>：消除下方果花，让香囊落到底部金色出口箭头即可收集。</li>
+          <li><strong>✿ 赏花特辑关 & 盛放结算</strong>：每 5 关为赏花特辑关，过关额外赠 +1 锦囊道具；过关余步会化作清欢烟花加分！</li>
         </ul>
       </div>
       <div class="modal-actions">
@@ -978,7 +1086,19 @@ class JoyMatchApp {
         return { x: rect.left + pt.x, y: rect.top + pt.y };
       },
       loadLevel: (n: number) => this.loadLevel(n),
-      injectComboDemo: (type: 'cross' | 'giant_cross' | 'mega_bomb' | 'rainbow_striped' | 'rainbow_bomb' | 'rainbow_rainbow') => {
+      injectComboDemo: (
+        type:
+          | 'cross'
+          | 'giant_cross'
+          | 'mega_bomb'
+          | 'rainbow_striped'
+          | 'rainbow_bomb'
+          | 'rainbow_rainbow'
+          | 'seeker_triple'
+          | 'seeker_striped'
+          | 'seeker_bomb'
+          | 'rainbow_seeker',
+      ) => {
         // QA helper to place a pair of adjacent specials at (3,3) and (3,4)
         const c1 = this.board.grid[3][3];
         const c2 = this.board.grid[3][4];
@@ -987,13 +1107,20 @@ class JoyMatchApp {
         c2.crate = 0;
         c1.vine = false;
         c2.vine = false;
-        const map: Record<typeof type, ['striped_h' | 'bomb' | 'rainbow', 'striped_v' | 'bomb' | 'rainbow']> = {
+        const map: Record<
+          typeof type,
+          ['striped_h' | 'bomb' | 'rainbow' | 'seeker', 'striped_v' | 'bomb' | 'rainbow' | 'seeker']
+        > = {
           cross: ['striped_h', 'striped_v'],
           giant_cross: ['striped_h', 'bomb'],
           mega_bomb: ['bomb', 'bomb'],
           rainbow_striped: ['rainbow', 'striped_v'],
           rainbow_bomb: ['rainbow', 'bomb'],
           rainbow_rainbow: ['rainbow', 'rainbow'],
+          seeker_triple: ['seeker', 'seeker'],
+          seeker_striped: ['seeker', 'striped_v'],
+          seeker_bomb: ['seeker', 'bomb'],
+          rainbow_seeker: ['rainbow', 'seeker'],
         };
         const [s1, s2] = map[type];
         c1.tile = { id: 99001, kind: 'normal', color: 0, special: s1 };

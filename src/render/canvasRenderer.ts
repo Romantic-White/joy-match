@@ -1,6 +1,15 @@
 import { MatchBoard } from '../sim/board.ts';
 import { TILE_METAS } from '../sim/types.ts';
-import type { BoardEvent, Cell, ComboFxType, HintMove, Pos, Tile, TileColor } from '../sim/types.ts';
+import type {
+  BoardEvent,
+  Cell,
+  ComboFxType,
+  HintMove,
+  Pos,
+  SeekerFlight,
+  Tile,
+  TileColor,
+} from '../sim/types.ts';
 import { getFruitSpriteKey, getTileSprite, preloadTileSprites } from './tileSprites.ts';
 
 interface VisualTile {
@@ -36,6 +45,7 @@ interface BeamFx {
   partner?: Pos;
   targets: Pos[];
   color?: TileColor;
+  flights?: SeekerFlight[];
   startTime: number;
   duration: number;
 }
@@ -103,6 +113,10 @@ export class BoardRenderer {
   private floatingTexts: FloatingText[] = [];
   private shakeUntil = 0;
   private shakeIntensity = 0;
+  private comboGlowUntil = 0;
+  private comboGlowStrength = 0;
+  private skipPlayback = false;
+  private sleepResolver: (() => void) | null = null;
 
   constructor(canvas: HTMLCanvasElement, board: MatchBoard) {
     this.canvas = canvas;
@@ -126,8 +140,20 @@ export class BoardRenderer {
     this.beams = [];
     this.particles = [];
     this.floatingTexts = [];
+    this.comboGlowUntil = 0;
+    this.comboGlowStrength = 0;
+    this.skipPlayback = false;
     this.animating = false;
     this.syncDisplayGridFromBoard();
+  }
+
+  requestSkipPlayback(): void {
+    this.skipPlayback = true;
+    if (this.sleepResolver) {
+      const resolve = this.sleepResolver;
+      this.sleepResolver = null;
+      resolve();
+    }
   }
 
   isAnimating(): boolean {
@@ -206,8 +232,10 @@ export class BoardRenderer {
     }
 
     this.animating = true;
+    this.skipPlayback = false;
 
     for (const ev of events) {
+      if (this.skipPlayback) break;
       const start = performance.now();
       callbacks.onSound(ev);
 
@@ -235,13 +263,15 @@ export class BoardRenderer {
           cellB.tile = tileA;
         }
       } else if (ev.type === 'combo_fx') {
+        const isSeekerFlight = Boolean(ev.flights && ev.flights.length > 0);
         const isBig =
           ev.fx === 'rainbow_rainbow' ||
           ev.fx === 'rainbow_striped' ||
           ev.fx === 'rainbow_bomb' ||
+          ev.fx === 'rainbow_seeker' ||
           ev.fx === 'mega_bomb' ||
           ev.fx === 'giant_cross';
-        const duration = isBig ? 420 : 260;
+        const duration = isBig ? 420 : isSeekerFlight ? 380 : 260;
 
         if (ev.converted) {
           for (const item of ev.converted) {
@@ -256,6 +286,7 @@ export class BoardRenderer {
           partner: ev.partner,
           targets: ev.targets,
           color: ev.color,
+          flights: ev.flights,
           startTime: start,
           duration,
         });
@@ -263,23 +294,45 @@ export class BoardRenderer {
         if (isBig || ev.fx === 'bomb' || ev.fx === 'bomb_pulse2' || ev.fx === 'cross') {
           this.triggerShake(isBig ? 7 : 4, isBig ? 280 : 160);
         }
+        if (isBig || isSeekerFlight) {
+          this.triggerComboGlow(isBig ? 0.95 : 0.72, 1050);
+        }
 
         if (ev.label) {
           const pt = this.cellCenter(ev.origin.r, ev.origin.c);
           this.floatingTexts.push({
             text: ev.label,
-            x: Math.max(120, Math.min(this.width - 120, pt.x)),
-            y: Math.max(70, pt.y - 12),
-            color: '#B8362B',
+            x: Math.max(125, Math.min(this.width - 125, pt.x)),
+            y: Math.max(72, pt.y - 12),
+            color: '#A63222',
             startTime: start,
-            duration: 1150,
+            duration: 1180,
             big: true,
           });
         }
 
-        await this.sleep(isBig ? 320 : 155);
+        await this.sleep(isBig ? 300 : isSeekerFlight ? 290 : 155);
+      } else if (ev.type === 'win_bonus_convert') {
+        const cell = this.displayGrid[ev.pos.r][ev.pos.c];
+        if (cell.tile) {
+          cell.tile.special = ev.special;
+        }
+        this.spawnStarBurst(ev.pos.r, ev.pos.c);
+        this.triggerComboGlow(0.85, 900);
+        const pt = this.cellCenter(ev.pos.r, ev.pos.c);
+        this.floatingTexts.push({
+          text: `+${ev.scoreDelta}`,
+          x: pt.x,
+          y: pt.y - 6,
+          color: '#B86E0B',
+          startTime: start,
+          duration: 720,
+          big: false,
+        });
+        callbacks.onStepUpdate(ev);
+        await this.sleep(125);
       } else if (ev.type === 'clear') {
-        const duration = 200;
+        const duration = 190;
 
         for (const hit of ev.obstacleHits) {
           const cell = this.displayGrid[hit.r][hit.c];
@@ -300,21 +353,28 @@ export class BoardRenderer {
           this.spawnStarBurst(sp.r, sp.c);
         }
 
-        // Floating chain callout
+        // Elegant ink-gold combo callouts & soft tea-gold frame shimmer
         if (ev.popped.length > 0) {
           const mid = ev.popped[Math.floor(ev.popped.length / 2)];
           const pt = this.cellCenter(mid.r, mid.c);
           if (ev.chain >= 2) {
             const label =
-              ev.chain === 2 ? '连消 ×2' : ev.chain === 3 ? '妙手 ×3！' : `清欢绝妙 ×${ev.chain}！`;
+              ev.chain === 2
+                ? '连消 ×2 · 妙手'
+                : ev.chain === 3
+                  ? '连消 ×3 · 清欢'
+                  : ev.chain === 4
+                    ? '连消 ×4 · 惊鸿'
+                    : `连消 ×${ev.chain} · 满庭芳`;
+            this.triggerComboGlow(Math.min(1, 0.5 + (ev.chain - 1) * 0.18), 1100);
             this.floatingTexts.push({
               text: label,
-              x: Math.max(90, Math.min(this.width - 90, pt.x)),
-              y: pt.y - 10,
-              color: ev.chain >= 3 ? '#C2410C' : '#1F7A5A',
+              x: Math.max(115, Math.min(this.width - 115, this.width * 0.5)),
+              y: Math.max(82, Math.min(this.height - 82, pt.y - 12)),
+              color: ev.chain >= 4 ? '#A83220' : ev.chain === 3 ? '#B4620B' : '#1B6E54',
               startTime: start,
-              duration: 950,
-              big: ev.chain >= 3,
+              duration: 1080,
+              big: true,
             });
           } else if (ev.scoreDelta > 0) {
             this.floatingTexts.push({
@@ -462,11 +522,25 @@ export class BoardRenderer {
 
     this.syncDisplayGridFromBoard();
     callbacks.onStepUpdate();
+    this.skipPlayback = false;
     this.animating = false;
   }
 
   private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => window.setTimeout(resolve, ms));
+    if (this.skipPlayback) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        if (this.sleepResolver === done) this.sleepResolver = null;
+        resolve();
+      };
+      this.sleepResolver = done;
+      window.setTimeout(done, ms);
+    });
+  }
+
+  private triggerComboGlow(strength: number, durationMs: number): void {
+    this.comboGlowStrength = Math.max(this.comboGlowStrength, strength);
+    this.comboGlowUntil = Math.max(this.comboGlowUntil, performance.now() + durationMs);
   }
 
   private triggerShake(intensity: number, durationMs: number): void {
@@ -607,9 +681,9 @@ export class BoardRenderer {
     const cs = this.cellSize;
     const hasExit = this.board.config.sachetCount > 0;
 
-    // Warm cream/jade outer frame (expanded neatly at bottom when golden exit indicators are active)
+    // Multi-layer Tea-Wood & Celadon Porcelain Frame
     const compact = this.width < 430;
-    const framePad = compact ? 6 : 10;
+    const framePad = compact ? 6 : 11;
     const exitTray = hasExit ? (compact ? 13 : 16) : 0;
     const fx = this.padX - framePad;
     const fy = this.padY - framePad;
@@ -617,18 +691,74 @@ export class BoardRenderer {
     const fh = rows * cs + framePad * 2 + exitTray;
 
     ctx.save();
-    ctx.fillStyle = '#E8DFCA';
-    ctx.strokeStyle = '#C4B38E';
-    ctx.lineWidth = 2.5;
-    this.roundRect(ctx, fx, fy, fw, fh, 18);
+
+    // Soft tabletop drop shadow + combo tea-gold outer shimmer
+    const glowRemain = t < this.comboGlowUntil ? clamp01((this.comboGlowUntil - t) / 1000) : 0;
+    if (glowRemain > 0) {
+      const pulse = 0.72 + 0.28 * Math.sin(t * 0.014);
+      ctx.shadowColor = `rgba(224, 158, 40, ${0.52 * glowRemain * this.comboGlowStrength * pulse})`;
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetY = 0;
+    } else {
+      ctx.shadowColor = 'rgba(72, 52, 24, 0.14)';
+      ctx.shadowBlur = 14;
+      ctx.shadowOffsetY = 5;
+    }
+
+    // Outer warm tea-wood lacquer bezel
+    const outerGrad = ctx.createLinearGradient(fx, fy, fx, fy + fh);
+    outerGrad.addColorStop(0, '#EFE6D2');
+    outerGrad.addColorStop(0.5, '#E7DBC1');
+    outerGrad.addColorStop(1, '#DCCCA9');
+    ctx.fillStyle = outerGrad;
+    ctx.strokeStyle = glowRemain > 0 ? '#D49428' : '#BBA57D';
+    ctx.lineWidth = glowRemain > 0 ? 2.8 : 2.2;
+    this.roundRect(ctx, fx, fy, fw, fh, 19);
     ctx.fill();
     ctx.stroke();
 
-    // Inner jade hairline accent
-    ctx.strokeStyle = 'rgba(42, 125, 102, 0.22)';
-    ctx.lineWidth = 1.5;
-    this.roundRect(ctx, fx + 4, fy + 4, fw - 8, fh - 8, 14);
+    // Reset shadow for crisp interior layers
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+
+    // Top ivory highlight rim
+    ctx.strokeStyle = 'rgba(255, 253, 246, 0.72)';
+    ctx.lineWidth = 1.4;
+    this.roundRect(ctx, fx + 2, fy + 2, fw - 4, fh - 4, 17);
     ctx.stroke();
+
+    // Inner recessed porcelain tray groove + celadon hairline
+    ctx.fillStyle = '#E1D6BE';
+    this.roundRect(ctx, fx + 5, fy + 5, fw - 10, fh - 10, 14);
+    ctx.fill();
+    ctx.strokeStyle =
+      glowRemain > 0
+        ? `rgba(222, 154, 34, ${0.32 + 0.45 * glowRemain})`
+        : 'rgba(38, 122, 98, 0.26)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Four delicate corner filigree accents (subtle tea-gold回纹/petal dots)
+    if (!compact) {
+      const inset = 9;
+      const corners: Array<[number, number, number, number]> = [
+        [fx + inset, fy + inset, 1, 1],
+        [fx + fw - inset, fy + inset, -1, 1],
+        [fx + inset, fy + fh - inset, 1, -1],
+        [fx + fw - inset, fy + fh - inset, -1, -1],
+      ];
+      ctx.strokeStyle = 'rgba(158, 122, 68, 0.42)';
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = 'round';
+      for (const [cx, cy, sx, sy] of corners) {
+        ctx.beginPath();
+        ctx.moveTo(cx, cy + sy * 7);
+        ctx.lineTo(cx, cy);
+        ctx.lineTo(cx + sx * 7, cy);
+        ctx.stroke();
+      }
+    }
 
     // Draw exit chevrons cleanly INSIDE the lower exit tray under sachet exit columns
     const pulse = 0.5 + 0.5 * Math.sin(t * 0.005);
@@ -661,10 +791,15 @@ export class BoardRenderer {
         const x = this.padX + c * cs;
         const y = this.padY + r * cs;
 
-        // High-contrast warm eye-friendly alternating cream cells
-        ctx.fillStyle = (r + c) % 2 === 0 ? '#FAF6EC' : '#F0E9D8';
+        // Warm ivory & porcelain-cream alternating cells so hand-painted fruits pop clearly
+        ctx.fillStyle = (r + c) % 2 === 0 ? '#FFFDF8' : '#F3ECDC';
         this.roundRect(ctx, x + 1.5, y + 1.5, cs - 3, cs - 3, 9);
         ctx.fill();
+
+        // Delicate recessed cell hairline
+        ctx.strokeStyle = 'rgba(186, 168, 134, 0.26)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
 
         // Exit cell warm golden bottom border
         if (cell.exit) {
@@ -1009,6 +1144,27 @@ export class BoardRenderer {
       ctx.restore();
     }
 
+    // Seeker special (2x2 田字灵蝶): soft celadon-jade shimmer halo behind fruit
+    if (tile.special === 'seeker') {
+      const pulse = 0.62 + 0.38 * Math.sin(t * 0.009);
+      ctx.save();
+      const aura = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 1.18);
+      aura.addColorStop(0, `rgba(222, 250, 240, ${0.65 * pulse})`);
+      aura.addColorStop(0.68, `rgba(42, 168, 134, ${0.34 * pulse})`);
+      aura.addColorStop(1, 'rgba(42, 168, 134, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.18, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(31, 132, 104, ${0.58 + 0.28 * pulse})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.03, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Draw real hand-painted fruit/flower PNG sprite (with graceful fallback while loading)
     const fruitScale = tile.special === 'none' ? 1 : 0.91;
     ctx.save();
@@ -1031,6 +1187,9 @@ export class BoardRenderer {
       this.drawStar(ctx, -r * 0.72, r * 0.72, 4, r * 0.24 * glint, r * 0.1 * glint);
       ctx.fill();
       ctx.stroke();
+    } else if (tile.special === 'seeker') {
+      // Jade-and-gold fluttering butterfly emblem perched cleanly on top-right edge
+      this.drawSeekerButterfly(ctx, r * 0.36, -r * 0.34, r * 0.56, t, -0.22);
     }
 
     ctx.restore();
@@ -1623,6 +1782,7 @@ export class BoardRenderer {
         b.fx === 'rainbow_color' ||
         b.fx === 'rainbow_striped' ||
         b.fx === 'rainbow_bomb' ||
+        b.fx === 'rainbow_seeker' ||
         b.fx === 'rainbow_rainbow'
       ) {
         const hueColor = b.color !== undefined ? TILE_METAS[b.color].primary : '#F59E0B';
@@ -1656,8 +1816,153 @@ export class BoardRenderer {
         }
       }
 
+      // Seeker (灵蝶) curved homing flights with jade-gold ribbon trails
+      if (b.flights && b.flights.length > 0) {
+        const flyP = easeOutCubic(p);
+        for (let i = 0; i < b.flights.length; i++) {
+          const fl = b.flights[i];
+          const sp = this.cellCenter(fl.from.r, fl.from.c);
+          const ep = this.cellCenter(fl.to.r, fl.to.c);
+          const dx = ep.x - sp.x;
+          const dy = ep.y - sp.y;
+          const dist = Math.hypot(dx, dy) || 1;
+          const side = i % 2 === 0 ? 1 : -1;
+          const arcLift = Math.min(86, 28 + dist * 0.24);
+          const ctrlX = (sp.x + ep.x) / 2 + (-dy / dist) * arcLift * side;
+          const ctrlY = (sp.y + ep.y) / 2 + (dx / dist) * arcLift * side - 16;
+
+          // Luminous jade-gold trailing ribbon
+          const trailGrad = ctx.createLinearGradient(sp.x, sp.y, ep.x, ep.y);
+          trailGrad.addColorStop(0, 'rgba(42, 168, 134, 0.06)');
+          trailGrad.addColorStop(0.55, 'rgba(92, 208, 172, 0.55)');
+          trailGrad.addColorStop(1, 'rgba(255, 232, 152, 0.92)');
+          ctx.strokeStyle = trailGrad;
+          ctx.lineWidth = 4.2;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(sp.x, sp.y);
+          ctx.quadraticCurveTo(ctrlX, ctrlY, ep.x, ep.y);
+          ctx.stroke();
+
+          // Current position along quadratic Bezier
+          const inv = 1 - flyP;
+          const bx = inv * inv * sp.x + 2 * inv * flyP * ctrlX + flyP * flyP * ep.x;
+          const by = inv * inv * sp.y + 2 * inv * flyP * ctrlY + flyP * flyP * ep.y;
+          const tx = 2 * inv * (ctrlX - sp.x) + 2 * flyP * (ep.x - ctrlX);
+          const ty = 2 * inv * (ctrlY - sp.y) + 2 * flyP * (ep.y - ctrlY);
+          const heading = Math.atan2(ty, tx) + Math.PI / 2;
+
+          // Target lock ring blooming at destination
+          ctx.strokeStyle = `rgba(232, 168, 42, ${0.8 * (1 - p * 0.4)})`;
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.arc(ep.x, ep.y, cs * (0.28 + 0.26 * (1 - flyP)), 0, Math.PI * 2);
+          ctx.stroke();
+
+          // Fluttering jade-gold butterfly in flight
+          this.drawSeekerButterfly(ctx, bx, by, cs * 0.34, t * 1.9 + i * 90, heading);
+
+          // Tiny carried payload glint for seeker+striped / seeker+bomb
+          if (fl.payload === 'bomb') {
+            ctx.fillStyle = '#F59E0B';
+            ctx.strokeStyle = '#FFF8D6';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.arc(bx, by + 4, 5.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          } else if (fl.payload === 'striped_h' || fl.payload === 'striped_v') {
+            ctx.fillStyle = '#FFF9D6';
+            ctx.strokeStyle = '#B86E0B';
+            ctx.lineWidth = 1.4;
+            this.drawStar(ctx, bx, by, 4, 9, 3.5);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+      }
+
       ctx.restore();
     }
+  }
+
+  private drawSeekerButterfly(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    size: number,
+    t: number,
+    angle = 0,
+  ): void {
+    const flap = 0.72 + 0.28 * Math.sin(t * 0.015);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+
+    // Subtle ivory halo so butterfly stays crisp over any fruit color
+    ctx.fillStyle = 'rgba(255, 253, 245, 0.72)';
+    ctx.beginPath();
+    ctx.arc(0, 0, size * 0.92, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Upper & lower celadon-jade wings with gold rim
+    const wingGrad = ctx.createLinearGradient(-size, -size, size, size);
+    wingGrad.addColorStop(0, '#4AC29F');
+    wingGrad.addColorStop(0.55, '#1F8A6F');
+    wingGrad.addColorStop(1, '#F6C858');
+
+    ctx.fillStyle = wingGrad;
+    ctx.strokeStyle = '#0F5443';
+    ctx.lineWidth = 1.35;
+
+    for (const dir of [-1, 1]) {
+      ctx.save();
+      ctx.scale(dir * flap, 1);
+
+      // Upper wing
+      ctx.beginPath();
+      ctx.moveTo(0, -size * 0.05);
+      ctx.bezierCurveTo(size * 0.45, -size * 0.92, size * 1.12, -size * 0.56, size * 0.88, size * 0.04);
+      ctx.bezierCurveTo(size * 0.62, size * 0.22, size * 0.2, size * 0.14, 0, size * 0.05);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Lower wing
+      ctx.beginPath();
+      ctx.moveTo(0, size * 0.08);
+      ctx.bezierCurveTo(size * 0.58, size * 0.14, size * 0.74, size * 0.68, size * 0.34, size * 0.76);
+      ctx.bezierCurveTo(size * 0.12, size * 0.78, size * 0.02, size * 0.44, 0, size * 0.22);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Golden wing highlight spot
+      ctx.fillStyle = '#FFF6C8';
+      ctx.beginPath();
+      ctx.arc(size * 0.52, -size * 0.26, size * 0.15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = wingGrad;
+
+      ctx.restore();
+    }
+
+    // Golden silk body & delicate antennae
+    ctx.fillStyle = '#C87E10';
+    ctx.beginPath();
+    ctx.ellipse(0, size * 0.08, size * 0.12, size * 0.42, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#8F5608';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(-size * 0.04, -size * 0.28);
+    ctx.quadraticCurveTo(-size * 0.2, -size * 0.58, -size * 0.32, -size * 0.52);
+    ctx.moveTo(size * 0.04, -size * 0.28);
+    ctx.quadraticCurveTo(size * 0.2, -size * 0.58, size * 0.32, -size * 0.52);
+    ctx.stroke();
+
+    ctx.restore();
   }
 
   private drawParticles(ctx: CanvasRenderingContext2D): void {
@@ -1684,20 +1989,38 @@ export class BoardRenderer {
   private drawFloatingTexts(ctx: CanvasRenderingContext2D, t: number): void {
     for (const f of this.floatingTexts) {
       const p = clamp01((t - f.startTime) / f.duration);
-      const y = f.y - easeOutCubic(p) * 34;
-      const alpha = p < 0.75 ? 1 : 1 - (p - 0.75) / 0.25;
+      const y = f.y - easeOutCubic(p) * 32;
+      const alpha = p < 0.72 ? 1 : 1 - (p - 0.72) / 0.28;
+      const popScale = f.big && p < 0.16 ? 0.84 + easeOutBack(p / 0.16) * 0.16 : 1;
       ctx.save();
       ctx.globalAlpha = alpha;
+      ctx.translate(f.x, y);
+      ctx.scale(popScale, popScale);
       ctx.font = f.big
-        ? '800 22px "PingFang SC", "Microsoft YaHei", sans-serif'
+        ? '800 20px "PingFang SC", "Microsoft YaHei", sans-serif'
         : '700 17px "PingFang SC", "Microsoft YaHei", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.lineWidth = 4.5;
-      ctx.strokeStyle = 'rgba(255, 252, 242, 0.95)';
-      ctx.strokeText(f.text, f.x, y);
-      ctx.fillStyle = f.color;
-      ctx.fillText(f.text, f.x, y);
+
+      if (f.big) {
+        const tw = ctx.measureText(f.text).width;
+        const pw = tw + 26;
+        const ph = 34;
+        ctx.fillStyle = 'rgba(255, 252, 242, 0.94)';
+        ctx.strokeStyle = 'rgba(210, 158, 56, 0.82)';
+        ctx.lineWidth = 1.8;
+        this.roundRect(ctx, -pw / 2, -ph / 2, pw, ph, 17);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = f.color;
+        ctx.fillText(f.text, 0, 0.5);
+      } else {
+        ctx.lineWidth = 4.5;
+        ctx.strokeStyle = 'rgba(255, 252, 242, 0.95)';
+        ctx.strokeText(f.text, 0, 0);
+        ctx.fillStyle = f.color;
+        ctx.fillText(f.text, 0, 0);
+      }
       ctx.restore();
     }
   }
