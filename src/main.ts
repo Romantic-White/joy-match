@@ -311,7 +311,7 @@ class JoyMatchApp {
     this.rechargeBox.classList.toggle('is-full', full);
     if (full) {
       this.rechargeStatusBadge.textContent = '锦囊已满';
-      this.rechargeText.textContent = '锦囊已满 · 消耗道具后自动继续充能';
+      this.rechargeText.textContent = '锦囊已满';
       this.rechargeFill.style.width = '100%';
     } else {
       const remainMs = Math.max(0, TOOL_RECHARGE_INTERVAL_MS - this.save.toolRechargeElapsedMs);
@@ -504,12 +504,6 @@ class JoyMatchApp {
     this.setHammerMode(!this.hammerMode);
   }
 
-  private defaultToolNote(): string {
-    return this.board.config.level === 1
-      ? '首关带轻闪引导 · 每 90 秒补给 +1 道具'
-      : '每 90 秒在线补给 +1 道具 · 死局自动洗牌';
-  }
-
   private setHammerMode(active: boolean): void {
     this.hammerMode = active;
     this.renderer.hammerMode = active;
@@ -517,10 +511,12 @@ class JoyMatchApp {
     this.toolHammerBtn.classList.toggle('active-mode', active);
     this.canvas.classList.toggle('hammer-cursor', active);
     if (active) {
-      this.toolHintNote.textContent = '敲碎锤已就绪：点击任意冰层、木箱、藤蔓或果花（再点按钮可取消）';
-      this.showBanner('敲碎锤模式：点击任意格即可敲碎 🔨', 2600);
+      this.toolHintNote.textContent = '点击任意冰层、木箱、藤蔓或果花即可敲碎';
+      this.toolHintNote.hidden = false;
+      this.showBanner('敲碎锤已就绪，点击任意格即可敲碎 🔨', 2400);
     } else {
-      this.toolHintNote.textContent = this.defaultToolNote();
+      this.toolHintNote.textContent = '';
+      this.toolHintNote.hidden = true;
     }
   }
 
@@ -749,7 +745,7 @@ class JoyMatchApp {
     this.toolShuffleBtn.title = shuffle <= 0 ? '在线游玩自动补给' : TOOL_DESCRIPTIONS.shuffle;
 
     if (!this.hammerMode) {
-      this.toolHintNote.textContent = this.defaultToolNote();
+      this.toolHintNote.hidden = true;
     }
     this.updateRechargeUi();
   }
@@ -809,7 +805,7 @@ class JoyMatchApp {
         <h2 class="modal-title">步数用完啦，差一点就过关！</h2>
       </div>
       <p style="margin: 8px 0 14px; font-size: var(--fs-md); color: var(--ink-muted); line-height: 1.6;">
-        调整一下消除顺序，善用条纹与炸弹组合就能轻松破关；在线游玩还会持续自动补给道具哦。
+        换个思路，善用条纹与炸弹组合就能轻松过关！
       </p>
       <div class="modal-actions">
         <button id="m-retry" class="btn-primary" type="button">↻ 重新挑战第 ${lvl} 关</button>
@@ -844,11 +840,11 @@ class JoyMatchApp {
 
     this.openModal(`
       <div class="modal-header">
-        <h2 class="modal-title">无限关卡选择</h2>
+        <h2 class="modal-title">关卡选择</h2>
         <button id="m-close" class="modal-close" type="button" aria-label="关闭">✕</button>
       </div>
       <div class="level-select-summary">
-        <span>已解锁至 <strong>第 ${unlocked} 关</strong>（无限递增，永无上限）</span>
+        <span>已解锁至 <strong>第 ${unlocked} 关</strong></span>
         <span>累计星数：<strong>★ ${totalStars}</strong></span>
       </div>
       <div class="level-grid">${tilesHtml.join('')}</div>
@@ -881,7 +877,7 @@ class JoyMatchApp {
   private openHelpModal(): void {
     this.openModal(`
       <div class="modal-header">
-        <h2 class="modal-title">清欢玩法与特效图鉴 <span class="version-badge">v0.1.2</span></h2>
+        <h2 class="modal-title">清欢玩法与特效图鉴 <span class="version-badge">v0.1.3</span></h2>
         <button id="m-close" class="modal-close" type="button" aria-label="关闭">✕</button>
       </div>
       <div class="help-section">
