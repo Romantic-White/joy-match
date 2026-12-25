@@ -14,6 +14,7 @@ import {
   writeSave,
 } from './state/storage.ts';
 import type { SaveData, ToolKey } from './state/storage.ts';
+import { initGameTooltips } from './ui/tooltip.ts';
 
 const IDLE_HINT_MS = 5000;
 const RECHARGE_TICK_MS = 250;
@@ -98,6 +99,7 @@ class JoyMatchApp {
     this.renderer = new BoardRenderer(this.canvas, this.board);
 
     this.bindEvents();
+    initGameTooltips();
     this.startRechargeLoop();
     this.updateHud();
     this.resetIdleTimer();
@@ -767,10 +769,10 @@ class JoyMatchApp {
     this.toolHammerBtn.disabled = hammer <= 0;
     this.toolShuffleBtn.disabled = shuffle <= 0;
 
-    this.toolHintBtn.title = hint <= 0 ? '在线游玩自动补给' : TOOL_DESCRIPTIONS.hint;
-    this.toolUndoBtn.title = undo <= 0 ? '在线游玩自动补给' : TOOL_DESCRIPTIONS.undo;
-    this.toolHammerBtn.title = hammer <= 0 ? '在线游玩自动补给' : TOOL_DESCRIPTIONS.hammer;
-    this.toolShuffleBtn.title = shuffle <= 0 ? '在线游玩自动补给' : TOOL_DESCRIPTIONS.shuffle;
+    this.toolHintBtn.dataset.tip = hint <= 0 ? '在线游玩自动补给' : TOOL_DESCRIPTIONS.hint;
+    this.toolUndoBtn.dataset.tip = undo <= 0 ? '在线游玩自动补给' : TOOL_DESCRIPTIONS.undo;
+    this.toolHammerBtn.dataset.tip = hammer <= 0 ? '在线游玩自动补给' : TOOL_DESCRIPTIONS.hammer;
+    this.toolShuffleBtn.dataset.tip = shuffle <= 0 ? '在线游玩自动补给' : TOOL_DESCRIPTIONS.shuffle;
 
     if (!this.hammerMode) {
       this.toolHintNote.hidden = true;
@@ -905,7 +907,7 @@ class JoyMatchApp {
   private openHelpModal(): void {
     this.openModal(`
       <div class="modal-header">
-        <h2 class="modal-title">清欢玩法与特效图鉴 <span class="version-badge">v0.1.4</span></h2>
+        <h2 class="modal-title">清欢玩法与特效图鉴 <span class="version-badge">v0.1.5</span></h2>
         <button id="m-close" class="modal-close" type="button" aria-label="关闭">✕</button>
       </div>
       <div class="help-section">

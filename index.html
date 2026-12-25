@@ -17,9 +17,9 @@
           <div class="brand">
             <span class="brand-mark" aria-hidden="true">✿</span>
             <h1 class="brand-title">清欢消消乐</h1>
-            <span class="version-badge">v0.1.4</span>
+            <span class="version-badge">v0.1.5</span>
           </div>
-          <button id="btn-level-select" class="level-pill" type="button" title="选择已解锁关卡">
+          <button id="btn-level-select" class="level-pill" type="button" data-tip="选择已解锁关卡">
             <span id="hud-level-label">第 1 关</span>
             <span id="hud-template-name" class="level-sub">雅致方庭</span>
             <span class="level-chevron" aria-hidden="true">▾</span>
@@ -27,19 +27,19 @@
         </div>
 
         <div class="topbar-actions">
-          <button id="btn-scale-toggle" class="action-btn" type="button" aria-pressed="false" title="切换标准/大字模式">
+          <button id="btn-scale-toggle" class="action-btn" type="button" aria-pressed="false" data-tip="切换标准/大字模式">
             <span class="btn-icon" aria-hidden="true">字</span>
             <span id="scale-label" class="btn-text">大字：关</span>
           </button>
-          <button id="btn-sound-toggle" class="action-btn" type="button" aria-pressed="false" title="开关音效">
+          <button id="btn-sound-toggle" class="action-btn" type="button" aria-pressed="false" data-tip="开关音效">
             <span id="sound-icon" class="btn-icon" aria-hidden="true">🔊</span>
             <span id="sound-label" class="btn-text btn-text-desktop">音效开</span>
           </button>
-          <button id="btn-help" class="action-btn" type="button" title="玩法说明">
+          <button id="btn-help" class="action-btn" type="button" data-tip="玩法说明">
             <span class="btn-icon" aria-hidden="true">？</span>
             <span class="btn-text btn-text-desktop">玩法</span>
           </button>
-          <button id="btn-restart" class="action-btn action-btn-soft" type="button" title="重玩本关">
+          <button id="btn-restart" class="action-btn action-btn-soft" type="button" data-tip="重玩本关">
             <span class="btn-icon" aria-hidden="true">↻</span>
             <span class="btn-text btn-text-desktop">重玩</span>
           </button>
@@ -96,22 +96,22 @@
               </div>
             </div>
             <div class="tools-grid">
-              <button id="tool-hint" class="tool-btn" type="button" title="显示最佳可消除的一步">
+              <button id="tool-hint" class="tool-btn" type="button" data-tip="显示最佳可消除的一步">
                 <span class="tool-emoji" aria-hidden="true">💡</span>
                 <span class="tool-name">提示</span>
                 <span id="count-hint" class="tool-count">3</span>
               </button>
-              <button id="tool-undo" class="tool-btn" type="button" title="撤回上一步操作">
+              <button id="tool-undo" class="tool-btn" type="button" data-tip="撤回上一步操作">
                 <span class="tool-emoji" aria-hidden="true">↩</span>
                 <span class="tool-name">撤回</span>
                 <span id="count-undo" class="tool-count">3</span>
               </button>
-              <button id="tool-hammer" class="tool-btn" type="button" title="敲碎任意一格障碍或果花">
+              <button id="tool-hammer" class="tool-btn" type="button" data-tip="敲碎任意一格障碍或果花">
                 <span class="tool-emoji" aria-hidden="true">🔨</span>
                 <span class="tool-name">敲碎锤</span>
                 <span id="count-hammer" class="tool-count">2</span>
               </button>
-              <button id="tool-shuffle" class="tool-btn" type="button" title="重新排列当前棋盘">
+              <button id="tool-shuffle" class="tool-btn" type="button" data-tip="重新排列当前棋盘">
                 <span class="tool-emoji" aria-hidden="true">🔀</span>
                 <span class="tool-name">洗牌</span>
                 <span id="count-shuffle" class="tool-count">2</span>
