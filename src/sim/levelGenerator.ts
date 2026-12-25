@@ -256,7 +256,7 @@ export function generateLevel(rawLevel: number): LevelConfig {
   let introTip: string | undefined;
 
   if (level === 1) {
-    introTip = '相邻滑动或点击交换，凑齐3个相同果花即可消除；4连/5连会合成强力特效！';
+    introTip = '相邻滑动或点击交换，凑齐3个相同果花即可消除；4连/5连合成特效，特效直接与相邻果花滑动即可在目标格引爆！';
   } else if (level === 2) {
     useIce = true;
     introTip = '新元素「薄冰」：在冰格上完成消除或用特效击中，即可融化冰层。';

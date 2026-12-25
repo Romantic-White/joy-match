@@ -288,6 +288,14 @@ export class MatchBoard {
     return false;
   }
 
+  private isSingleSpecialSwap(tA: Tile, tB: Tile): boolean {
+    const aSingle = tA.special === 'striped_h' || tA.special === 'striped_v' || tA.special === 'bomb';
+    const bSingle = tB.special === 'striped_h' || tB.special === 'striped_v' || tB.special === 'bomb';
+    if (aSingle && tB.kind === 'normal' && tB.special === 'none') return true;
+    if (bSingle && tA.kind === 'normal' && tA.special === 'none') return true;
+    return false;
+  }
+
   /** Execute a player swap move; returns ordered visual events */
   trySwap(a: Pos, b: Pos): { valid: boolean; events: BoardEvent[] } {
     if (this.status !== 'playing') return { valid: false, events: [] };
@@ -299,8 +307,9 @@ export class MatchBoard {
     const tileB = cellB.tile!;
 
     const isCombo = this.isSpecialComboPair(tileA, tileB);
+    const isSingleSpecial = !isCombo && this.isSingleSpecialSwap(tileA, tileB);
 
-    if (!isCombo) {
+    if (!isCombo && !isSingleSpecial) {
       // Tentatively swap to test for match
       cellA.tile = tileB;
       cellB.tile = tileA;
@@ -320,7 +329,7 @@ export class MatchBoard {
     this.pushUndoSnapshot();
     this.movesLeft = Math.max(0, this.movesLeft - 1);
 
-    // Perform swap
+    // Perform swap: tileA moves to b, tileB moves to a
     cellA.tile = tileB;
     cellB.tile = tileA;
 
@@ -328,6 +337,31 @@ export class MatchBoard {
 
     if (isCombo) {
       this.resolveSpecialCombo(a, b, events);
+      this.runCascadeLoop(events, 1);
+    } else if (isSingleSpecial) {
+      // Special detonates at its new target cell (b if tileA was special, a if tileB was special)
+      const movedSpecialPos = tileA.special !== 'none' ? b : a;
+      const movedSpecialId = tileA.special !== 'none' ? tileA.id : tileB.id;
+      const clusters = this.findMatchClusters();
+      const specialInClusters = clusters.some((cl) =>
+        cl.cells.some((p) => p.r === movedSpecialPos.r && p.c === movedSpecialPos.c),
+      );
+
+      if (clusters.length > 0) {
+        this.resolveMatchClusters(clusters, events, 1, [b, a]);
+      }
+
+      const postTile = this.grid[movedSpecialPos.r][movedSpecialPos.c].tile;
+      const stillUnfired =
+        postTile !== null &&
+        postTile.id === movedSpecialId &&
+        postTile.special !== 'none' &&
+        !postTile.primedBomb;
+
+      if (!specialInClusters && stillUnfired) {
+        this.detonatePositions([movedSpecialPos], events, 1);
+      }
+
       this.runCascadeLoop(events, 1);
     } else {
       this.runCascadeLoop(events, 0, [b, a]);
@@ -1513,7 +1547,20 @@ export class MatchBoard {
       ca.tile = tA;
       cb.tile = tB;
 
-      if (clusters.length === 0) return;
+      if (clusters.length === 0) {
+        // Single special swapped with any adjacent normal fruit is a valid direct trigger
+        if (this.isSingleSpecialSwap(tA, tB)) {
+          const target = tA.special !== 'none' ? b : a;
+          const targetCell = this.grid[target.r][target.c];
+          // Score < 30 so hints prefer dual combos and regular matches first,
+          // while preventing false deadlocks and guiding special triggers when no match exists
+          const score = 18 + (targetCell.ice > 0 ? 3 : 0);
+          if (!best || score > best.score) {
+            best = { a, b, score, isCombo: false };
+          }
+        }
+        return;
+      }
 
       let score = 0;
       for (const cl of clusters) {
