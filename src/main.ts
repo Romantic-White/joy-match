@@ -93,7 +93,12 @@ class JoyMatchApp {
     this.sound = new SoundEngine(this.save.muted);
     this.applyPreferences();
 
-    const startLevel = Math.min(this.save.currentLevel, this.save.highestUnlockedLevel);
+    const previewParam = new URLSearchParams(window.location.search).get('preview');
+    const previewLevel = previewParam ? Number.parseInt(previewParam, 10) : NaN;
+    const startLevel =
+      Number.isFinite(previewLevel) && previewLevel >= 1
+        ? previewLevel
+        : Math.min(this.save.currentLevel, this.save.highestUnlockedLevel);
     this.board = new MatchBoard(generateLevel(startLevel));
     this.syncDisplayCounters();
     this.renderer = new BoardRenderer(this.canvas, this.board);
@@ -907,7 +912,7 @@ class JoyMatchApp {
   private openHelpModal(): void {
     this.openModal(`
       <div class="modal-header">
-        <h2 class="modal-title">清欢玩法与特效图鉴 <span class="version-badge">v0.1.5</span></h2>
+        <h2 class="modal-title">清欢玩法与特效图鉴 <span class="version-badge">v0.1.6</span></h2>
         <button id="m-close" class="modal-close" type="button" aria-label="关闭">✕</button>
       </div>
       <div class="help-section">

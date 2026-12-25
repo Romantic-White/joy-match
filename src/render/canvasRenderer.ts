@@ -1,6 +1,7 @@
 import { MatchBoard } from '../sim/board.ts';
 import { TILE_METAS } from '../sim/types.ts';
 import type { BoardEvent, Cell, ComboFxType, HintMove, Pos, Tile, TileColor } from '../sim/types.ts';
+import { getFruitSpriteKey, getTileSprite, preloadTileSprites } from './tileSprites.ts';
 
 interface VisualTile {
   tile: Tile;
@@ -109,6 +110,7 @@ export class BoardRenderer {
     if (!ctx) throw new Error('Canvas 2D context unavailable');
     this.ctx = ctx;
     this.board = board;
+    preloadTileSprites();
     this.syncDisplayGridFromBoard();
     this.resize();
     this.startLoop();
@@ -589,8 +591,9 @@ export class BoardRenderer {
     }
 
     this.drawBoardBackdrop(ctx, t);
-    this.drawCellsAndObstacles(ctx, t);
+    this.drawCellsAndObstacles(ctx);
     this.drawTiles(ctx, t);
+    this.drawCellOverlays(ctx, t);
     this.drawSelectionAndHint(ctx, t);
     this.drawBeams(ctx, t);
     this.drawParticles(ctx);
@@ -646,7 +649,7 @@ export class BoardRenderer {
     ctx.restore();
   }
 
-  private drawCellsAndObstacles(ctx: CanvasRenderingContext2D, t: number): void {
+  private drawCellsAndObstacles(ctx: CanvasRenderingContext2D): void {
     const { rows, cols } = this.board.config;
     const cs = this.cellSize;
 
@@ -673,64 +676,111 @@ export class BoardRenderer {
           ctx.stroke();
         }
 
-        // Ice / Frost layer underneath tile
+        // Subtle icy bed tint underneath tile (hand-painted crystal frost overlay renders above tile)
         if (cell.ice === 1 || cell.ice === 2) {
-          this.drawIceCell(ctx, x + 2, y + 2, cs - 4, cell.ice, t);
+          this.drawIceCellBed(ctx, x + 2, y + 2, cs - 4, cell.ice);
         }
 
         // Wooden Crate blocker (occupies cell)
         if (cell.crate === 1 || cell.crate === 2) {
-          this.drawCrateCell(ctx, x + 3, y + 3, cs - 6, cell.crate);
+          this.drawCrateCell(ctx, x + 2, y + 2, cs - 4, cell.crate);
+        }
+      }
+    }
+  }
+
+  private drawIceCellBed(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, layers: 1 | 2): void {
+    ctx.save();
+    ctx.fillStyle = layers === 2 ? 'rgba(176, 224, 246, 0.44)' : 'rgba(206, 238, 252, 0.26)';
+    this.roundRect(ctx, x, y, s, s, 9);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawCellOverlays(ctx: CanvasRenderingContext2D, t: number): void {
+    const { rows, cols } = this.board.config;
+    const cs = this.cellSize;
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const cell = this.displayGrid[r][c];
+        if (!cell.playable) continue;
+
+        if (cell.ice === 1 || cell.ice === 2) {
+          const x = this.padX + c * cs;
+          const y = this.padY + r * cs;
+          this.drawIceCell(ctx, x + 1, y + 1, cs - 2, cell.ice, t);
+        }
+
+        if (cell.vine) {
+          const pt = this.cellCenter(r, c);
+          this.drawVineOverlay(ctx, pt.x, pt.y, cs);
         }
       }
     }
   }
 
   private drawIceCell(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, layers: 1 | 2, t: number): void {
+    const sprite = getTileSprite(layers === 2 ? 'ice_2' : 'ice_1');
+    if (sprite) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sprite, x, y, s, s);
+
+      // Gentle frost-glint rim highlight on 2-layer thick ice for instant elder-friendly distinction
+      if (layers === 2) {
+        const shimmer = 0.22 + 0.16 * Math.sin(t * 0.0035 + x * 0.04 + y * 0.04);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${shimmer + 0.35})`;
+        ctx.lineWidth = 1.6;
+        this.roundRect(ctx, x + 2.5, y + 2.5, s - 5, s - 5, 9);
+        ctx.stroke();
+
+        // Compact crystal pip badge on top-right corner for unmistakable 2-layer readout
+        ctx.fillStyle = '#FFFFFF';
+        ctx.strokeStyle = '#3C8CB8';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.arc(x + s - 8.5, y + 8.5, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
+
+    // Fallback procedural ice while PNG is loading
     ctx.save();
     const grad = ctx.createLinearGradient(x, y, x + s, y + s);
     if (layers === 2) {
-      grad.addColorStop(0, '#D4F2FF');
-      grad.addColorStop(0.5, '#9ED8F5');
-      grad.addColorStop(1, '#76BEE6');
+      grad.addColorStop(0, 'rgba(212, 242, 255, 0.56)');
+      grad.addColorStop(1, 'rgba(118, 190, 230, 0.48)');
     } else {
-      grad.addColorStop(0, 'rgba(220, 246, 255, 0.92)');
-      grad.addColorStop(1, 'rgba(164, 217, 242, 0.78)');
+      grad.addColorStop(0, 'rgba(220, 246, 255, 0.36)');
+      grad.addColorStop(1, 'rgba(164, 217, 242, 0.30)');
     }
     ctx.fillStyle = grad;
     this.roundRect(ctx, x, y, s, s, 9);
     ctx.fill();
 
     ctx.strokeStyle = layers === 2 ? '#3F8DB8' : '#74B8DC';
-    ctx.lineWidth = layers === 2 ? 2.6 : 1.6;
+    ctx.lineWidth = layers === 2 ? 2.4 : 1.5;
     ctx.stroke();
-
-    // Diagonal frost highlights
-    const shimmer = 0.45 + 0.25 * Math.sin(t * 0.003 + x * 0.05);
-    ctx.strokeStyle = `rgba(255, 255, 255, ${shimmer + (layers === 2 ? 0.2 : 0)})`;
-    ctx.lineWidth = layers === 2 ? 2.5 : 1.8;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(x + s * 0.18, y + s * 0.34);
-    ctx.lineTo(x + s * 0.36, y + s * 0.16);
-    ctx.moveTo(x + s * 0.22, y + s * 0.72);
-    ctx.lineTo(x + s * 0.74, y + s * 0.2);
-    ctx.stroke();
-
-    // Double-layer crystal corner badge
-    if (layers === 2) {
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(x + s - 9, y + 9, 4.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#3F8DB8';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-    }
     ctx.restore();
   }
 
   private drawCrateCell(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, hp: 1 | 2): void {
+    const sprite = getTileSprite(hp === 2 ? 'crate_2' : 'crate_1');
+    if (sprite) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sprite, x, y, s, s);
+      ctx.restore();
+      return;
+    }
+
+    // Fallback procedural crate while PNG is loading
     ctx.save();
     // Base wooden crate
     ctx.fillStyle = hp === 2 ? '#C8894B' : '#B7783C';
@@ -805,11 +855,6 @@ export class BoardRenderer {
         }
 
         this.drawTileAt(ctx, cell.tile, pt.x, pt.y, scale, 1, t);
-
-        // Vine lock wraps OVER the tile while keeping tile color & shape clearly visible
-        if (cell.vine) {
-          this.drawVineOverlay(ctx, pt.x, pt.y, this.cellSize);
-        }
       }
     }
 
@@ -895,9 +940,9 @@ export class BoardRenderer {
     ctx.scale(scale, scale);
 
     // Subtle soft ground shadow for crisp separation
-    ctx.fillStyle = 'rgba(72, 54, 28, 0.14)';
+    ctx.fillStyle = 'rgba(72, 54, 28, 0.12)';
     ctx.beginPath();
-    ctx.ellipse(0, r * 0.72, r * 0.75, r * 0.28, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, r * 0.84, r * 0.74, r * 0.24, 0, 0, Math.PI * 2);
     ctx.fill();
 
     if (tile.kind === 'sachet') {
@@ -912,33 +957,78 @@ export class BoardRenderer {
       return;
     }
 
-    // Bomb glowing aura behind fruit/flower
-    if (tile.special === 'bomb') {
-      const pulse = 0.5 + 0.5 * Math.sin(t * (tile.primedBomb ? 0.02 : 0.008));
+    // Striped special: refined luminous ivory-gold halo behind hand-painted fruit
+    if (tile.special === 'striped_h' || tile.special === 'striped_v') {
+      const pulse = 0.65 + 0.35 * Math.sin(t * 0.008);
       ctx.save();
-      ctx.fillStyle = tile.primedBomb
-        ? `rgba(239, 68, 68, ${0.26 + pulse * 0.28})`
-        : `rgba(245, 166, 35, ${0.22 + pulse * 0.22})`;
-      ctx.strokeStyle = tile.primedBomb ? '#DC2626' : '#D9820B';
-      ctx.lineWidth = 2.6;
-      this.roundRect(ctx, -r * 1.06, -r * 1.06, r * 2.12, r * 2.12, r * 0.46);
+      const grad = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 1.15);
+      grad.addColorStop(0, `rgba(255, 249, 219, ${0.55 * pulse})`);
+      grad.addColorStop(0.7, `rgba(246, 201, 92, ${0.34 * pulse})`);
+      grad.addColorStop(1, 'rgba(246, 201, 92, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.15, 0, Math.PI * 2);
       ctx.fill();
+
+      ctx.strokeStyle = `rgba(218, 152, 32, ${0.55 + 0.3 * pulse})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.03, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
 
-    // Draw distinct high-contrast custom illustration for each color 0..5
-    this.drawFruitOrFlower(ctx, tile.color, r);
+    // Bomb special: warm pulsing golden-amber lantern aura behind hand-painted fruit
+    if (tile.special === 'bomb') {
+      const pulse = 0.5 + 0.5 * Math.sin(t * (tile.primedBomb ? 0.02 : 0.008));
+      ctx.save();
+      const aura = ctx.createRadialGradient(0, 0, r * 0.25, 0, 0, r * 1.18);
+      if (tile.primedBomb) {
+        aura.addColorStop(0, `rgba(255, 224, 178, ${0.55 + pulse * 0.25})`);
+        aura.addColorStop(0.68, `rgba(235, 76, 56, ${0.38 + pulse * 0.28})`);
+        aura.addColorStop(1, 'rgba(235, 76, 56, 0)');
+      } else {
+        aura.addColorStop(0, `rgba(255, 244, 198, ${0.55 + pulse * 0.2})`);
+        aura.addColorStop(0.68, `rgba(238, 154, 28, ${0.34 + pulse * 0.22})`);
+        aura.addColorStop(1, 'rgba(238, 154, 28, 0)');
+      }
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.18, 0, Math.PI * 2);
+      ctx.fill();
 
-    // Striped overlay arrows (unmistakably readable!)
+      ctx.strokeStyle = tile.primedBomb ? '#D6382D' : '#D98612';
+      ctx.lineWidth = 2.4;
+      this.roundRect(ctx, -r * 1.05, -r * 1.05, r * 2.1, r * 2.1, r * 0.52);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 248, 214, 0.85)';
+      ctx.lineWidth = 1.2;
+      this.roundRect(ctx, -r * 0.96, -r * 0.96, r * 1.92, r * 1.92, r * 0.46);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Draw real hand-painted fruit/flower PNG sprite (with graceful fallback while loading)
+    const fruitScale = tile.special === 'none' ? 1 : 0.91;
+    ctx.save();
+    ctx.scale(fruitScale, fruitScale);
+    this.drawFruitOrFlower(ctx, tile.color, r);
+    ctx.restore();
+
+    // Striped directional shimmer ribbon & twin arrows (keeps hand-painted fruit center clear!)
     if (tile.special === 'striped_h' || tile.special === 'striped_v') {
       this.drawStripedOverlay(ctx, r, tile.special === 'striped_h', t);
     } else if (tile.special === 'bomb') {
-      // Corner golden sparkle emblem on bomb
-      ctx.fillStyle = '#FFF7CC';
-      ctx.strokeStyle = '#B86600';
-      ctx.lineWidth = 1.4;
-      this.drawStar(ctx, r * 0.64, -r * 0.64, 4, r * 0.34, r * 0.14);
+      // Twin warm lantern sparkle crests on bomb corners
+      const glint = 0.85 + 0.15 * Math.sin(t * 0.01);
+      ctx.fillStyle = '#FFF9D6';
+      ctx.strokeStyle = tile.primedBomb ? '#B42318' : '#B56705';
+      ctx.lineWidth = 1.3;
+      this.drawStar(ctx, r * 0.72, -r * 0.72, 4, r * 0.34 * glint, r * 0.13 * glint);
+      ctx.fill();
+      ctx.stroke();
+      this.drawStar(ctx, -r * 0.72, r * 0.72, 4, r * 0.24 * glint, r * 0.1 * glint);
       ctx.fill();
       ctx.stroke();
     }
@@ -947,6 +1037,16 @@ export class BoardRenderer {
   }
 
   private drawFruitOrFlower(ctx: CanvasRenderingContext2D, color: TileColor, r: number): void {
+    const sprite = getTileSprite(getFruitSpriteKey(color));
+    if (sprite) {
+      const size = r * 2.24;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sprite, -size / 2, -size / 2, size, size);
+      return;
+    }
+
+    // Fallback procedural illustration while PNG is loading
     const meta = TILE_METAS[color];
 
     if (color === 0) {
@@ -1155,38 +1255,83 @@ export class BoardRenderer {
   }
 
   private drawStripedOverlay(ctx: CanvasRenderingContext2D, r: number, horizontal: boolean, t: number): void {
-    const pulse = 0.72 + 0.28 * Math.sin(t * 0.009);
+    const pulse = 0.78 + 0.22 * Math.sin(t * 0.009);
+    const nudge = Math.sin(t * 0.009) * r * 0.06;
     ctx.save();
     if (!horizontal) ctx.rotate(Math.PI / 2);
 
-    // Bright ivory-gold glowing directional band
-    ctx.fillStyle = `rgba(255, 250, 224, ${0.88 * pulse})`;
-    ctx.strokeStyle = '#9C5C00';
-    ctx.lineWidth = 1.4;
-    this.roundRect(ctx, -r * 0.95, -r * 0.22, r * 1.9, r * 0.44, r * 0.2);
+    // Translucent silk-gold directional shimmer streak across the center
+    const ribbon = ctx.createLinearGradient(-r * 1.05, 0, r * 1.05, 0);
+    ribbon.addColorStop(0, `rgba(255, 250, 224, ${0.88 * pulse})`);
+    ribbon.addColorStop(0.28, `rgba(255, 246, 206, ${0.36 * pulse})`);
+    ribbon.addColorStop(0.5, `rgba(255, 250, 224, ${0.18 * pulse})`);
+    ribbon.addColorStop(0.72, `rgba(255, 246, 206, ${0.36 * pulse})`);
+    ribbon.addColorStop(1, `rgba(255, 250, 224, ${0.88 * pulse})`);
+    ctx.fillStyle = ribbon;
+    this.roundRect(ctx, -r * 1.02, -r * 0.18, r * 2.04, r * 0.36, r * 0.18);
+    ctx.fill();
+
+    // Crisp luminous golden directional arrowheads hugging both edges
+    ctx.fillStyle = '#FFF9DC';
+    ctx.strokeStyle = '#9C5C08';
+    ctx.lineWidth = 1.6;
+    ctx.lineJoin = 'round';
+
+    // Left arrow
+    ctx.beginPath();
+    ctx.moveTo(-r * 1.08 - nudge, 0);
+    ctx.lineTo(-r * 0.64 - nudge, -r * 0.29);
+    ctx.lineTo(-r * 0.72 - nudge, 0);
+    ctx.lineTo(-r * 0.64 - nudge, r * 0.29);
+    ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    // Crisp left/right directional arrowheads
-    ctx.fillStyle = '#B86400';
+    // Right arrow
     ctx.beginPath();
-    ctx.moveTo(-r * 0.82, 0);
-    ctx.lineTo(-r * 0.44, -r * 0.18);
-    ctx.lineTo(-r * 0.44, r * 0.18);
+    ctx.moveTo(r * 1.08 + nudge, 0);
+    ctx.lineTo(r * 0.64 + nudge, -r * 0.29);
+    ctx.lineTo(r * 0.72 + nudge, 0);
+    ctx.lineTo(r * 0.64 + nudge, r * 0.29);
     ctx.closePath();
     ctx.fill();
-
-    ctx.beginPath();
-    ctx.moveTo(r * 0.82, 0);
-    ctx.lineTo(r * 0.44, -r * 0.18);
-    ctx.lineTo(r * 0.44, r * 0.18);
-    ctx.closePath();
-    ctx.fill();
+    ctx.stroke();
 
     ctx.restore();
   }
 
   private drawRainbowOrb(ctx: CanvasRenderingContext2D, r: number, t: number): void {
+    const sprite = getTileSprite('rainbow');
+    if (sprite) {
+      const pulse = 0.72 + 0.28 * Math.sin(t * 0.007);
+      ctx.save();
+
+      // Subtle iridescent lotus halo behind orb
+      const glow = ctx.createRadialGradient(0, 0, r * 0.45, 0, 0, r * 1.22);
+      glow.addColorStop(0, `rgba(255, 248, 222, ${0.46 * pulse})`);
+      glow.addColorStop(0.65, `rgba(216, 180, 254, ${0.32 * pulse})`);
+      glow.addColorStop(1, 'rgba(216, 180, 254, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.22, 0, Math.PI * 2);
+      ctx.fill();
+
+      const size = r * 2.26;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sprite, -size / 2, -size / 2, size, size);
+
+      // Orbiting tiny pearlescent star glint
+      const ang = t * 0.0024;
+      ctx.fillStyle = '#FFFDF0';
+      this.drawStar(ctx, Math.cos(ang) * r * 0.86, Math.sin(ang) * r * 0.86, 4, r * 0.22, r * 0.08);
+      ctx.fill();
+
+      ctx.restore();
+      return;
+    }
+
+    // Fallback procedural orb while PNG is loading
     ctx.save();
     const rot = t * 0.0022;
 
@@ -1224,6 +1369,29 @@ export class BoardRenderer {
   }
 
   private drawGoldenSachet(ctx: CanvasRenderingContext2D, r: number, t: number): void {
+    const sprite = getTileSprite('sachet');
+    if (sprite) {
+      const shimmer = 0.65 + 0.35 * Math.sin(t * 0.006);
+      ctx.save();
+
+      // Gentle golden treasure halo behind embroidered sachet
+      const glow = ctx.createRadialGradient(0, 0, r * 0.25, 0, 0, r * 1.18);
+      glow.addColorStop(0, `rgba(255, 232, 152, ${0.5 * shimmer})`);
+      glow.addColorStop(1, 'rgba(255, 214, 102, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.18, 0, Math.PI * 2);
+      ctx.fill();
+
+      const size = r * 2.26;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sprite, -size / 2, -size / 2, size, size);
+      ctx.restore();
+      return;
+    }
+
+    // Fallback procedural sachet while PNG is loading
     const shimmer = 0.5 + 0.5 * Math.sin(t * 0.006);
     ctx.save();
 
@@ -1284,6 +1452,18 @@ export class BoardRenderer {
   }
 
   private drawVineOverlay(ctx: CanvasRenderingContext2D, cx: number, cy: number, cs: number): void {
+    const sprite = getTileSprite('vine');
+    if (sprite) {
+      const size = cs * 0.98;
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sprite, cx - size / 2, cy - size / 2, size, size);
+      ctx.restore();
+      return;
+    }
+
+    // Fallback procedural vine while PNG is loading
     const h = cs * 0.44;
     ctx.save();
     ctx.translate(cx, cy);
