@@ -17,7 +17,7 @@
           <div class="brand">
             <span class="brand-mark" aria-hidden="true">✿</span>
             <h1 class="brand-title">清欢消消乐</h1>
-            <span class="version-badge">v0.1.0</span>
+            <span class="version-badge">v0.1.1</span>
           </div>
           <button id="btn-level-select" class="level-pill" type="button" title="选择已解锁关卡">
             <span id="hud-level-label">第 1 关</span>
@@ -83,31 +83,39 @@
           <section class="panel tools-panel">
             <div class="panel-head">
               <h2>清欢锦囊</h2>
-              <span class="meta-chip meta-chip-jade">每关免费补给</span>
+              <span id="recharge-status-badge" class="meta-chip meta-chip-jade">在线补给中</span>
+            </div>
+            <div class="recharge-box" id="recharge-box">
+              <div class="recharge-row">
+                <span id="recharge-text" class="recharge-text">在线补给 01:30 → +1 道具</span>
+              </div>
+              <div class="recharge-track" aria-hidden="true">
+                <div id="recharge-fill" class="recharge-fill" style="width: 0%"></div>
+              </div>
             </div>
             <div class="tools-grid">
-              <button id="tool-hint" class="tool-btn" type="button">
+              <button id="tool-hint" class="tool-btn" type="button" title="显示最佳可消除的一步">
                 <span class="tool-emoji" aria-hidden="true">💡</span>
                 <span class="tool-name">提示</span>
-                <span class="tool-count">免费</span>
+                <span id="count-hint" class="tool-count">3</span>
               </button>
-              <button id="tool-undo" class="tool-btn" type="button">
+              <button id="tool-undo" class="tool-btn" type="button" title="撤回上一步操作">
                 <span class="tool-emoji" aria-hidden="true">↩</span>
                 <span class="tool-name">撤回</span>
-                <span id="count-undo" class="tool-count">5</span>
+                <span id="count-undo" class="tool-count">3</span>
               </button>
-              <button id="tool-hammer" class="tool-btn" type="button">
+              <button id="tool-hammer" class="tool-btn" type="button" title="敲碎任意一格障碍或果花">
                 <span class="tool-emoji" aria-hidden="true">🔨</span>
                 <span class="tool-name">敲碎锤</span>
-                <span id="count-hammer" class="tool-count">3</span>
+                <span id="count-hammer" class="tool-count">2</span>
               </button>
-              <button id="tool-shuffle" class="tool-btn" type="button">
+              <button id="tool-shuffle" class="tool-btn" type="button" title="重新排列当前棋盘">
                 <span class="tool-emoji" aria-hidden="true">🔀</span>
                 <span class="tool-name">洗牌</span>
-                <span id="count-shuffle" class="tool-count">3</span>
+                <span id="count-shuffle" class="tool-count">2</span>
               </button>
             </div>
-            <p id="tool-hint-note" class="tool-note">5 秒无操作会自动轻闪提示，永不卡死</p>
+            <p id="tool-hint-note" class="tool-note">在线游玩每 90 秒自动补给 +1 道具</p>
           </section>
         </aside>
 

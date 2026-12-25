@@ -450,10 +450,59 @@ html[data-scale='large'] .main-stage {
 }
 
 /* Tools Panel */
+.recharge-box {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: #f6f0e1;
+  border: 1.5px solid #dfd1b4;
+}
+
+.recharge-box.is-full {
+  background: var(--jade-soft);
+  border-color: #93ccb8;
+}
+
+.recharge-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.recharge-text {
+  font-size: var(--fs-xs);
+  font-weight: 800;
+  color: #5b4826;
+  font-variant-numeric: tabular-nums;
+}
+
+.recharge-box.is-full .recharge-text {
+  color: var(--jade-dark);
+}
+
+.recharge-track {
+  height: 8px;
+  border-radius: 999px;
+  background: #e4d9c0;
+  overflow: hidden;
+}
+
+.recharge-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #279477 0%, #e5a123 100%);
+  transition: width 0.25s linear;
+}
+
+.recharge-box.is-full .recharge-fill {
+  background: var(--jade);
+}
+
 .tools-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 9px;
+  gap: 8px;
 }
 
 .tool-btn {
@@ -461,14 +510,14 @@ html[data-scale='large'] .main-stage {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 10px 11px;
+  padding: 9px 10px;
   border-radius: 12px;
   border: 1.5px solid var(--border);
   background: var(--surface-soft);
   font-size: var(--fs-md);
   font-weight: 800;
   color: var(--ink);
-  transition: transform 0.12s ease, background-color 0.14s ease, border-color 0.14s ease;
+  transition: transform 0.12s ease, background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.2s ease;
 }
 
 .tool-btn:hover:not(:disabled) {
@@ -478,7 +527,7 @@ html[data-scale='large'] .main-stage {
 }
 
 .tool-btn:disabled {
-  opacity: 0.48;
+  opacity: 0.46;
   cursor: not-allowed;
 }
 
@@ -486,6 +535,25 @@ html[data-scale='large'] .main-stage {
   background: #fff0cf;
   border-color: var(--amber);
   box-shadow: 0 0 0 3px rgba(201, 121, 16, 0.2);
+}
+
+.tool-btn.just-awarded {
+  background: var(--jade-soft);
+  border-color: var(--jade);
+  box-shadow: 0 0 0 3px rgba(31, 122, 99, 0.28);
+  animation: tool-pop 0.55s ease;
+}
+
+@keyframes tool-pop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
 }
 
 .tool-emoji {
@@ -508,8 +576,12 @@ html[data-scale='large'] .main-stage {
   font-variant-numeric: tabular-nums;
 }
 
+.tool-btn:disabled .tool-count {
+  color: #8a7f70;
+}
+
 .tool-note {
-  margin: 9px 0 0;
+  margin: 8px 0 0;
   font-size: var(--fs-xs);
   color: var(--ink-muted);
   text-align: center;

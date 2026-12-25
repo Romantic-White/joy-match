@@ -6,13 +6,32 @@ import { MatchBoard } from './sim/board.ts';
 import { generateLevel } from './sim/levelGenerator.ts';
 import { TILE_METAS } from './sim/types.ts';
 import type { BoardEvent, LevelGoal, Pos } from './sim/types.ts';
-import { loadSave, writeSave } from './state/storage.ts';
-import type { SaveData } from './state/storage.ts';
+import {
+  loadSave,
+  TOOL_CAPS,
+  TOOL_ORDER,
+  TOOL_RECHARGE_INTERVAL_MS,
+  writeSave,
+} from './state/storage.ts';
+import type { SaveData, ToolKey } from './state/storage.ts';
 
 const IDLE_HINT_MS = 5000;
-const INITIAL_UNDO_SUPPLY = 5;
-const INITIAL_HAMMER_SUPPLY = 3;
-const INITIAL_SHUFFLE_SUPPLY = 3;
+const RECHARGE_TICK_MS = 250;
+const RECHARGE_PERSIST_MS = 5000;
+
+const TOOL_LABELS: Readonly<Record<ToolKey, string>> = {
+  hint: '提示',
+  undo: '撤回',
+  hammer: '敲碎锤',
+  shuffle: '洗牌',
+};
+
+const TOOL_DESCRIPTIONS: Readonly<Record<ToolKey, string>> = {
+  hint: '显示最佳可消除的一步',
+  undo: '撤回上一步操作',
+  hammer: '敲碎任意一格障碍或果花',
+  shuffle: '重新排列当前棋盘',
+};
 
 class JoyMatchApp {
   private save: SaveData;
@@ -20,9 +39,6 @@ class JoyMatchApp {
   private board: MatchBoard;
   private renderer: BoardRenderer;
 
-  private undoSupply = INITIAL_UNDO_SUPPLY;
-  private hammerSupply = INITIAL_HAMMER_SUPPLY;
-  private shuffleSupply = INITIAL_SHUFFLE_SUPPLY;
   private displayScore = 0;
   private displayGoals: LevelGoal[] = [];
   private levelToken = 0;
@@ -30,6 +46,8 @@ class JoyMatchApp {
   private dragStart: { pos: Pos; x: number; y: number; pointerId: number } | null = null;
   private idleTimer: number | null = null;
   private bannerTimer: number | null = null;
+  private lastRechargeTick = performance.now();
+  private lastRechargePersist = performance.now();
   private levelSelectPage = 0;
 
   // DOM Elements
@@ -45,10 +63,15 @@ class JoyMatchApp {
   private goalsList = document.getElementById('goals-list') as HTMLElement;
   private levelTip = document.getElementById('level-tip') as HTMLElement;
   private boardBanner = document.getElementById('board-banner') as HTMLElement;
+  private rechargeStatusBadge = document.getElementById('recharge-status-badge') as HTMLElement;
+  private rechargeBox = document.getElementById('recharge-box') as HTMLElement;
+  private rechargeText = document.getElementById('recharge-text') as HTMLElement;
+  private rechargeFill = document.getElementById('recharge-fill') as HTMLElement;
   private toolHintBtn = document.getElementById('tool-hint') as HTMLButtonElement;
   private toolUndoBtn = document.getElementById('tool-undo') as HTMLButtonElement;
   private toolHammerBtn = document.getElementById('tool-hammer') as HTMLButtonElement;
   private toolShuffleBtn = document.getElementById('tool-shuffle') as HTMLButtonElement;
+  private countHint = document.getElementById('count-hint') as HTMLElement;
   private countUndo = document.getElementById('count-undo') as HTMLElement;
   private countHammer = document.getElementById('count-hammer') as HTMLElement;
   private countShuffle = document.getElementById('count-shuffle') as HTMLElement;
@@ -75,6 +98,7 @@ class JoyMatchApp {
     this.renderer = new BoardRenderer(this.canvas, this.board);
 
     this.bindEvents();
+    this.startRechargeLoop();
     this.updateHud();
     this.resetIdleTimer();
     this.exposeDebugHandle();
@@ -147,6 +171,151 @@ class JoyMatchApp {
         this.triggerUndo();
       }
     });
+
+    document.addEventListener('visibilitychange', () => {
+      this.lastRechargeTick = performance.now();
+      if (document.visibilityState !== 'visible') {
+        writeSave(this.save);
+      }
+    });
+
+    window.addEventListener('beforeunload', () => {
+      writeSave(this.save);
+    });
+  }
+
+  private areAllToolsFull(): boolean {
+    return TOOL_ORDER.every((k) => this.save.tools[k] >= TOOL_CAPS[k]);
+  }
+
+  private pickNextToolToRecharge(): ToolKey | null {
+    let bestKey: ToolKey | null = null;
+    let bestCount = Infinity;
+    for (let offset = 0; offset < TOOL_ORDER.length; offset++) {
+      const idx = (this.save.toolRechargeCursor + offset) % TOOL_ORDER.length;
+      const key = TOOL_ORDER[idx];
+      const count = this.save.tools[key];
+      if (count < TOOL_CAPS[key] && count < bestCount) {
+        bestCount = count;
+        bestKey = key;
+      }
+    }
+    return bestKey;
+  }
+
+  private startRechargeLoop(): void {
+    this.lastRechargeTick = performance.now();
+    this.lastRechargePersist = this.lastRechargeTick;
+    window.setInterval(() => {
+      const now = performance.now();
+      const delta = now - this.lastRechargeTick;
+      this.lastRechargeTick = now;
+
+      if (document.visibilityState !== 'visible') return;
+      if (this.areAllToolsFull()) {
+        if (this.save.toolRechargeElapsedMs !== 0) {
+          this.save.toolRechargeElapsedMs = 0;
+          writeSave(this.save);
+        }
+        this.updateRechargeUi();
+        return;
+      }
+
+      this.advanceOnlineTime(Math.min(1000, Math.max(0, delta)), false);
+
+      if (now - this.lastRechargePersist >= RECHARGE_PERSIST_MS) {
+        this.lastRechargePersist = now;
+        writeSave(this.save);
+      }
+    }, RECHARGE_TICK_MS);
+  }
+
+  private advanceOnlineTime(deltaMs: number, forcePersist = true): ToolKey[] {
+    const awarded: ToolKey[] = [];
+    if (deltaMs <= 0) {
+      this.updateRechargeUi();
+      return awarded;
+    }
+
+    if (this.areAllToolsFull()) {
+      this.save.toolRechargeElapsedMs = 0;
+      if (forcePersist) writeSave(this.save);
+      this.updateRechargeUi();
+      return awarded;
+    }
+
+    this.save.toolRechargeElapsedMs += Math.floor(deltaMs);
+
+    while (this.save.toolRechargeElapsedMs >= TOOL_RECHARGE_INTERVAL_MS) {
+      const nextTool = this.pickNextToolToRecharge();
+      if (!nextTool) {
+        this.save.toolRechargeElapsedMs = 0;
+        break;
+      }
+      this.save.toolRechargeElapsedMs -= TOOL_RECHARGE_INTERVAL_MS;
+      this.save.tools[nextTool] = Math.min(TOOL_CAPS[nextTool], this.save.tools[nextTool] + 1);
+      const awardedIdx = TOOL_ORDER.indexOf(nextTool);
+      this.save.toolRechargeCursor = (awardedIdx + 1) % TOOL_ORDER.length;
+      awarded.push(nextTool);
+
+      if (this.areAllToolsFull()) {
+        this.save.toolRechargeElapsedMs = 0;
+        break;
+      }
+    }
+
+    if (awarded.length > 0 || forcePersist) {
+      writeSave(this.save);
+    }
+
+    if (awarded.length > 0) {
+      const lastAwarded = awarded[awarded.length - 1];
+      this.sound.playSpecialCreate();
+      this.showBanner(`🎁 在线伴玩奖励：获得「${TOOL_LABELS[lastAwarded]}」+1`, 2800);
+      this.flashAwardedTool(lastAwarded);
+      this.updateHud();
+    } else {
+      this.updateRechargeUi();
+    }
+
+    return awarded;
+  }
+
+  private flashAwardedTool(key: ToolKey): void {
+    const btnMap: Record<ToolKey, HTMLButtonElement> = {
+      hint: this.toolHintBtn,
+      undo: this.toolUndoBtn,
+      hammer: this.toolHammerBtn,
+      shuffle: this.toolShuffleBtn,
+    };
+    const btn = btnMap[key];
+    btn.classList.remove('just-awarded');
+    void btn.offsetWidth;
+    btn.classList.add('just-awarded');
+    window.setTimeout(() => btn.classList.remove('just-awarded'), 900);
+  }
+
+  private formatCountdown(ms: number): string {
+    const totalSec = Math.max(0, Math.ceil(ms / 1000));
+    const min = Math.floor(totalSec / 60);
+    const sec = totalSec % 60;
+    return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  }
+
+  private updateRechargeUi(): void {
+    const full = this.areAllToolsFull();
+    this.rechargeBox.classList.toggle('is-full', full);
+    if (full) {
+      this.rechargeStatusBadge.textContent = '锦囊已满';
+      this.rechargeText.textContent = '锦囊已满 · 消耗道具后自动继续充能';
+      this.rechargeFill.style.width = '100%';
+    } else {
+      const remainMs = Math.max(0, TOOL_RECHARGE_INTERVAL_MS - this.save.toolRechargeElapsedMs);
+      const pct = Math.min(100, (this.save.toolRechargeElapsedMs / TOOL_RECHARGE_INTERVAL_MS) * 100);
+      this.rechargeStatusBadge.textContent = '在线补给中';
+      this.rechargeText.textContent = `在线补给 ${this.formatCountdown(remainMs)} → +1 道具`;
+      this.rechargeFill.style.width = `${pct.toFixed(1)}%`;
+    }
   }
 
   loadLevel(levelNum: number): void {
@@ -160,10 +329,6 @@ class JoyMatchApp {
       this.save.highestUnlockedLevel = level;
     }
     writeSave(this.save);
-
-    this.undoSupply = INITIAL_UNDO_SUPPLY;
-    this.hammerSupply = INITIAL_HAMMER_SUPPLY;
-    this.shuffleSupply = INITIAL_SHUFFLE_SUPPLY;
 
     this.board = new MatchBoard(generateLevel(level));
     this.syncDisplayCounters();
@@ -262,25 +427,27 @@ class JoyMatchApp {
   }
 
   private async applyHammerAt(pos: Pos): Promise<void> {
-    if (this.hammerSupply <= 0 || this.renderer.isAnimating()) return;
+    if (this.save.tools.hammer <= 0 || this.renderer.isAnimating()) return;
     const res = this.board.useHammer(pos);
     if (!res.valid) {
       this.sound.playInvalid();
       this.showBanner('请点击一个可敲碎的障碍或果花格子', 1600);
       return;
     }
-    this.hammerSupply--;
+    this.save.tools.hammer--;
+    writeSave(this.save);
     this.setHammerMode(false);
     await this.playBoardEvents(res.events);
     this.afterActionSettled();
   }
 
   private async triggerManualShuffle(): Promise<void> {
-    if (this.shuffleSupply <= 0 || this.renderer.isAnimating() || this.board.status !== 'playing') return;
+    if (this.save.tools.shuffle <= 0 || this.renderer.isAnimating() || this.board.status !== 'playing') return;
     this.setHammerMode(false);
     this.renderer.selectedPos = null;
     this.renderer.hintMove = null;
-    this.shuffleSupply--;
+    this.save.tools.shuffle--;
+    writeSave(this.save);
     const events = this.board.manualShuffle();
     await this.playBoardEvents(events);
     this.afterActionSettled();
@@ -288,22 +455,36 @@ class JoyMatchApp {
 
   private triggerHint(): void {
     if (this.renderer.isAnimating() || this.board.status !== 'playing') return;
+    if (this.renderer.hintMove) {
+      this.sound.playSelect();
+      this.showBanner('金色闪烁的相邻两格即可消除 💡', 1800);
+      return;
+    }
+    if (this.save.tools.hint <= 0) {
+      this.sound.playInvalid();
+      this.showBanner('提示道具已用完，在线游玩自动补给中 ⏳', 2000);
+      return;
+    }
     const hint = this.board.findBestHint();
     if (hint) {
+      this.save.tools.hint--;
+      writeSave(this.save);
       this.renderer.hintMove = hint;
       this.sound.playSelect();
+      this.updateHud();
       this.showBanner(hint.isCombo ? '发现强力特效组合！快交换闪烁的两格 ✨' : '试试交换金色闪烁的相邻两格 💡', 2400);
     }
   }
 
   private triggerUndo(): void {
     if (this.renderer.isAnimating()) return;
-    if (this.undoSupply <= 0 || !this.board.canUndo()) return;
+    if (this.save.tools.undo <= 0 || !this.board.canUndo()) return;
     this.setHammerMode(false);
     this.renderer.selectedPos = null;
     this.renderer.hintMove = null;
     if (this.board.undo()) {
-      this.undoSupply--;
+      this.save.tools.undo--;
+      writeSave(this.save);
       this.syncDisplayCounters();
       this.renderer.syncDisplayGridFromBoard();
       this.sound.playSelect();
@@ -315,8 +496,14 @@ class JoyMatchApp {
   }
 
   private toggleHammerMode(): void {
-    if (this.hammerSupply <= 0 || this.renderer.isAnimating() || this.board.status !== 'playing') return;
+    if (this.save.tools.hammer <= 0 || this.renderer.isAnimating() || this.board.status !== 'playing') return;
     this.setHammerMode(!this.hammerMode);
+  }
+
+  private defaultToolNote(): string {
+    return this.board.config.level === 1
+      ? '首关带轻闪引导 · 每 90 秒补给 +1 道具'
+      : '每 90 秒在线补给 +1 道具 · 死局自动洗牌';
   }
 
   private setHammerMode(active: boolean): void {
@@ -327,9 +514,9 @@ class JoyMatchApp {
     this.canvas.classList.toggle('hammer-cursor', active);
     if (active) {
       this.toolHintNote.textContent = '敲碎锤已就绪：点击任意冰层、木箱、藤蔓或果花（再点按钮可取消）';
-      this.showBanner('敲碎锤模式：点击任意格即可免费敲碎 🔨', 2600);
+      this.showBanner('敲碎锤模式：点击任意格即可敲碎 🔨', 2600);
     } else {
-      this.toolHintNote.textContent = '5 秒无操作会自动轻闪提示，永不卡死';
+      this.toolHintNote.textContent = this.defaultToolNote();
     }
   }
 
@@ -457,7 +644,8 @@ class JoyMatchApp {
 
   private resetIdleTimer(): void {
     this.clearIdleTimer();
-    if (this.board.status !== 'playing') return;
+    // Only provide gentle automatic idle hint on Level 1 (tutorial) so Hint tool stays strategic!
+    if (this.board.status !== 'playing' || this.board.config.level !== 1) return;
     this.idleTimer = window.setTimeout(() => {
       if (this.renderer.isAnimating() || this.board.status !== 'playing' || !this.modalBackdrop.hidden) return;
       const hint = this.board.findBestHint();
@@ -539,14 +727,27 @@ class JoyMatchApp {
       this.levelTip.hidden = true;
     }
 
-    // Tool counters & states
-    this.countUndo.textContent = String(this.undoSupply);
-    this.countHammer.textContent = String(this.hammerSupply);
-    this.countShuffle.textContent = String(this.shuffleSupply);
+    // Tool counters, disabled states & online recharge bar
+    const { hint, undo, hammer, shuffle } = this.save.tools;
+    this.countHint.textContent = String(hint);
+    this.countUndo.textContent = String(undo);
+    this.countHammer.textContent = String(hammer);
+    this.countShuffle.textContent = String(shuffle);
 
-    this.toolUndoBtn.disabled = this.undoSupply <= 0 || !this.board.canUndo();
-    this.toolHammerBtn.disabled = this.hammerSupply <= 0;
-    this.toolShuffleBtn.disabled = this.shuffleSupply <= 0;
+    this.toolHintBtn.disabled = hint <= 0 && !this.renderer.hintMove;
+    this.toolUndoBtn.disabled = undo <= 0 || !this.board.canUndo();
+    this.toolHammerBtn.disabled = hammer <= 0;
+    this.toolShuffleBtn.disabled = shuffle <= 0;
+
+    this.toolHintBtn.title = hint <= 0 ? '在线游玩自动补给' : TOOL_DESCRIPTIONS.hint;
+    this.toolUndoBtn.title = undo <= 0 ? '在线游玩自动补给' : TOOL_DESCRIPTIONS.undo;
+    this.toolHammerBtn.title = hammer <= 0 ? '在线游玩自动补给' : TOOL_DESCRIPTIONS.hammer;
+    this.toolShuffleBtn.title = shuffle <= 0 ? '在线游玩自动补给' : TOOL_DESCRIPTIONS.shuffle;
+
+    if (!this.hammerMode) {
+      this.toolHintNote.textContent = this.defaultToolNote();
+    }
+    this.updateRechargeUi();
   }
 
   private openModal(html: string): void {
@@ -598,28 +799,20 @@ class JoyMatchApp {
 
   private openLoseModal(): void {
     const lvl = this.board.config.level;
-    const canUndoNow = this.undoSupply > 0 && this.board.canUndo();
+    const canUndoNow = this.save.tools.undo > 0 && this.board.canUndo();
     this.openModal(`
       <div class="modal-header">
         <h2 class="modal-title">步数用完啦，差一点就过关！</h2>
       </div>
       <p style="margin: 8px 0 14px; font-size: var(--fs-md); color: var(--ink-muted); line-height: 1.6;">
-        清欢为您准备了免费续关步数，随时都能轻松过关，无需任何等待。
+        调整一下消除顺序，善用条纹与炸弹组合就能轻松破关；在线游玩还会持续自动补给道具哦。
       </p>
       <div class="modal-actions">
-        <button id="m-bonus-moves" class="btn-amber" type="button">✨ 免费 +5 步继续</button>
-        ${canUndoNow ? '<button id="m-undo-last" class="btn-secondary" type="button">↩ 撤回上一步</button>' : ''}
-        <button id="m-retry" class="btn-secondary" type="button">↻ 重新挑战第 ${lvl} 关</button>
+        <button id="m-retry" class="btn-primary" type="button">↻ 重新挑战第 ${lvl} 关</button>
+        ${canUndoNow ? `<button id="m-undo-last" class="btn-secondary" type="button">↩ 消耗 1 个撤回返回上一步</button>` : ''}
       </div>
     `);
 
-    document.getElementById('m-bonus-moves')?.addEventListener('click', () => {
-      this.board.addBonusMoves(5);
-      this.closeModal();
-      this.updateHud();
-      this.resetIdleTimer();
-      this.showBanner('已为您免费补充 +5 步，加油！✨', 2000);
-    });
     document.getElementById('m-undo-last')?.addEventListener('click', () => this.triggerUndo());
     document.getElementById('m-retry')?.addEventListener('click', () => this.loadLevel(lvl));
   }
@@ -738,12 +931,11 @@ class JoyMatchApp {
         animating: this.renderer.isAnimating(),
         largeText: this.save.largeText,
         hammerMode: this.hammerMode,
-        supplies: {
-          undo: this.undoSupply,
-          hammer: this.hammerSupply,
-          shuffle: this.shuffleSupply,
-        },
+        supplies: { ...this.save.tools },
+        rechargeElapsedMs: this.save.toolRechargeElapsedMs,
+        allToolsFull: this.areAllToolsFull(),
       }),
+      advanceOnlineTime: (ms: number) => this.advanceOnlineTime(ms, true),
       getCellScreenCenter: (r: number, c: number) => {
         const rect = this.canvas.getBoundingClientRect();
         const pt = this.renderer.cellCenter(r, c);
