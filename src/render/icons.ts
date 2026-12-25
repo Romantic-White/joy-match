@@ -4,7 +4,7 @@ import type { TileSpriteKey } from './tileSprites.ts';
 
 function spriteImgHtml(key: TileSpriteKey): string {
   const src = getTileSpriteUrl(key);
-  return `<img class="goal-sprite-img" src="${src}" alt="" aria-hidden="true" draggable="false" decoding="async" />`;
+  return `<img class="goal-sprite-img" src="${src}" width="38" height="38" style="width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;display:block;" alt="" aria-hidden="true" draggable="false" decoding="async" />`;
 }
 
 /** Hand-painted transparent PNG sprites matching the Canvas2D board 1:1 for Goals & HUD */
