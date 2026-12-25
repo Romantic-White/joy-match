@@ -1,0 +1,780 @@
+import './styles.css';
+import { SoundEngine } from './audio/sound.ts';
+import { BoardRenderer } from './render/canvasRenderer.ts';
+import { getGoalIconSvg } from './render/icons.ts';
+import { MatchBoard } from './sim/board.ts';
+import { generateLevel } from './sim/levelGenerator.ts';
+import { TILE_METAS } from './sim/types.ts';
+import type { BoardEvent, LevelGoal, Pos } from './sim/types.ts';
+import { loadSave, writeSave } from './state/storage.ts';
+import type { SaveData } from './state/storage.ts';
+
+const IDLE_HINT_MS = 5000;
+const INITIAL_UNDO_SUPPLY = 5;
+const INITIAL_HAMMER_SUPPLY = 3;
+const INITIAL_SHUFFLE_SUPPLY = 3;
+
+class JoyMatchApp {
+  private save: SaveData;
+  private sound: SoundEngine;
+  private board: MatchBoard;
+  private renderer: BoardRenderer;
+
+  private undoSupply = INITIAL_UNDO_SUPPLY;
+  private hammerSupply = INITIAL_HAMMER_SUPPLY;
+  private shuffleSupply = INITIAL_SHUFFLE_SUPPLY;
+  private displayScore = 0;
+  private displayGoals: LevelGoal[] = [];
+  private levelToken = 0;
+  private hammerMode = false;
+  private dragStart: { pos: Pos; x: number; y: number; pointerId: number } | null = null;
+  private idleTimer: number | null = null;
+  private bannerTimer: number | null = null;
+  private levelSelectPage = 0;
+
+  // DOM Elements
+  private canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+  private hudLevelLabel = document.getElementById('hud-level-label') as HTMLElement;
+  private hudTemplateName = document.getElementById('hud-template-name') as HTMLElement;
+  private hudMoves = document.getElementById('hud-moves') as HTMLElement;
+  private movesBox = document.getElementById('moves-box') as HTMLElement;
+  private hudScore = document.getElementById('hud-score') as HTMLElement;
+  private hudStarFill = document.getElementById('hud-star-fill') as HTMLElement;
+  private hudStars = document.getElementById('hud-stars') as HTMLElement;
+  private hudColorBadge = document.getElementById('hud-color-badge') as HTMLElement;
+  private goalsList = document.getElementById('goals-list') as HTMLElement;
+  private levelTip = document.getElementById('level-tip') as HTMLElement;
+  private boardBanner = document.getElementById('board-banner') as HTMLElement;
+  private toolHintBtn = document.getElementById('tool-hint') as HTMLButtonElement;
+  private toolUndoBtn = document.getElementById('tool-undo') as HTMLButtonElement;
+  private toolHammerBtn = document.getElementById('tool-hammer') as HTMLButtonElement;
+  private toolShuffleBtn = document.getElementById('tool-shuffle') as HTMLButtonElement;
+  private countUndo = document.getElementById('count-undo') as HTMLElement;
+  private countHammer = document.getElementById('count-hammer') as HTMLElement;
+  private countShuffle = document.getElementById('count-shuffle') as HTMLElement;
+  private toolHintNote = document.getElementById('tool-hint-note') as HTMLElement;
+  private btnScaleToggle = document.getElementById('btn-scale-toggle') as HTMLButtonElement;
+  private scaleLabel = document.getElementById('scale-label') as HTMLElement;
+  private btnSoundToggle = document.getElementById('btn-sound-toggle') as HTMLButtonElement;
+  private soundIcon = document.getElementById('sound-icon') as HTMLElement;
+  private soundLabel = document.getElementById('sound-label') as HTMLElement;
+  private btnLevelSelect = document.getElementById('btn-level-select') as HTMLButtonElement;
+  private btnHelp = document.getElementById('btn-help') as HTMLButtonElement;
+  private btnRestart = document.getElementById('btn-restart') as HTMLButtonElement;
+  private modalBackdrop = document.getElementById('modal-backdrop') as HTMLElement;
+  private modalCard = document.getElementById('modal-card') as HTMLElement;
+
+  constructor() {
+    this.save = loadSave();
+    this.sound = new SoundEngine(this.save.muted);
+    this.applyPreferences();
+
+    const startLevel = Math.min(this.save.currentLevel, this.save.highestUnlockedLevel);
+    this.board = new MatchBoard(generateLevel(startLevel));
+    this.syncDisplayCounters();
+    this.renderer = new BoardRenderer(this.canvas, this.board);
+
+    this.bindEvents();
+    this.updateHud();
+    this.resetIdleTimer();
+    this.exposeDebugHandle();
+  }
+
+  private applyPreferences(): void {
+    document.documentElement.dataset.scale = this.save.largeText ? 'large' : 'standard';
+    this.btnScaleToggle.setAttribute('aria-pressed', String(this.save.largeText));
+    this.scaleLabel.textContent = this.save.largeText ? '大字：开' : '大字：关';
+
+    this.sound.setMuted(this.save.muted);
+    this.btnSoundToggle.setAttribute('aria-pressed', String(this.save.muted));
+    this.soundIcon.textContent = this.save.muted ? '🔇' : '🔊';
+    this.soundLabel.textContent = this.save.muted ? '音效关' : '音效开';
+  }
+
+  private bindEvents(): void {
+    window.addEventListener('resize', () => this.renderer.resize());
+
+    // Pointer interaction on Canvas (supports both click-click and drag-swap smoothly!)
+    this.canvas.addEventListener('pointerdown', (e) => this.onPointerDown(e));
+    this.canvas.addEventListener('pointermove', (e) => this.onPointerMove(e));
+    this.canvas.addEventListener('pointerup', (e) => this.onPointerUp(e));
+    this.canvas.addEventListener('pointerleave', () => {
+      this.renderer.hoverPos = null;
+    });
+
+    // Topbar controls
+    this.btnScaleToggle.addEventListener('click', () => {
+      this.save.largeText = !this.save.largeText;
+      writeSave(this.save);
+      this.applyPreferences();
+      window.setTimeout(() => this.renderer.resize(), 40);
+    });
+
+    this.btnSoundToggle.addEventListener('click', () => {
+      this.save.muted = !this.save.muted;
+      writeSave(this.save);
+      this.applyPreferences();
+    });
+
+    this.btnLevelSelect.addEventListener('click', () => {
+      this.levelSelectPage = Math.floor((this.board.config.level - 1) / 16);
+      this.openLevelSelectModal();
+    });
+
+    this.btnHelp.addEventListener('click', () => this.openHelpModal());
+    this.btnRestart.addEventListener('click', () => this.loadLevel(this.board.config.level));
+
+    // Helper tools
+    this.toolHintBtn.addEventListener('click', () => this.triggerHint());
+    this.toolUndoBtn.addEventListener('click', () => this.triggerUndo());
+    this.toolHammerBtn.addEventListener('click', () => this.toggleHammerMode());
+    this.toolShuffleBtn.addEventListener('click', () => void this.triggerManualShuffle());
+
+    // Modal backdrop dismiss (only for non-result modals)
+    this.modalBackdrop.addEventListener('click', (e) => {
+      if (e.target === this.modalBackdrop && this.board.status === 'playing') {
+        this.closeModal();
+      }
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (this.hammerMode) this.setHammerMode(false);
+        else if (!this.modalBackdrop.hidden && this.board.status === 'playing') this.closeModal();
+      } else if ((e.key === 'h' || e.key === 'H') && this.board.status === 'playing') {
+        this.triggerHint();
+      } else if ((e.key === 'z' || e.key === 'Z') && this.board.status === 'playing') {
+        this.triggerUndo();
+      }
+    });
+  }
+
+  loadLevel(levelNum: number): void {
+    const level = Math.max(1, Math.floor(levelNum));
+    this.levelToken++;
+    this.closeModal();
+    this.setHammerMode(false);
+
+    this.save.currentLevel = level;
+    if (level > this.save.highestUnlockedLevel) {
+      this.save.highestUnlockedLevel = level;
+    }
+    writeSave(this.save);
+
+    this.undoSupply = INITIAL_UNDO_SUPPLY;
+    this.hammerSupply = INITIAL_HAMMER_SUPPLY;
+    this.shuffleSupply = INITIAL_SHUFFLE_SUPPLY;
+
+    this.board = new MatchBoard(generateLevel(level));
+    this.syncDisplayCounters();
+    this.renderer.setBoard(this.board);
+    this.renderer.resize();
+    this.updateHud();
+    this.resetIdleTimer();
+    this.showBanner(`第 ${level} 关 · ${this.board.config.templateName}`, 1800);
+  }
+
+  private onPointerDown(e: PointerEvent): void {
+    if (this.renderer.isAnimating() || this.board.status !== 'playing') return;
+    const pos = this.renderer.clientToCell(e.clientX, e.clientY);
+    if (!pos) {
+      this.renderer.selectedPos = null;
+      return;
+    }
+
+    this.resetIdleTimer();
+    this.renderer.hintMove = null;
+
+    // Hammer tool active
+    if (this.hammerMode) {
+      void this.applyHammerAt(pos);
+      return;
+    }
+
+    const cell = this.board.grid[pos.r][pos.c];
+    if (cell.crate > 0 || cell.vine || !cell.tile) {
+      this.sound.playInvalid();
+      this.renderer.selectedPos = null;
+      return;
+    }
+
+    // If a neighbor is already selected, swap right away!
+    if (this.renderer.selectedPos) {
+      const prev = this.renderer.selectedPos;
+      if (prev.r === pos.r && prev.c === pos.c) {
+        this.renderer.selectedPos = null;
+        return;
+      }
+      if (Math.abs(prev.r - pos.r) + Math.abs(prev.c - pos.c) === 1) {
+        this.renderer.selectedPos = null;
+        void this.executeSwap(prev, pos);
+        return;
+      }
+    }
+
+    this.renderer.selectedPos = pos;
+    this.sound.playSelect();
+    this.dragStart = { pos, x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+    try {
+      this.canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic events without active pointer capture
+    }
+  }
+
+  private onPointerMove(e: PointerEvent): void {
+    const hover = this.renderer.clientToCell(e.clientX, e.clientY);
+    this.renderer.hoverPos = hover;
+
+    if (!this.dragStart || this.renderer.isAnimating() || this.board.status !== 'playing') return;
+    const dx = e.clientX - this.dragStart.x;
+    const dy = e.clientY - this.dragStart.y;
+    const threshold = 22;
+    if (Math.hypot(dx, dy) < threshold) return;
+
+    const from = this.dragStart.pos;
+    const to: Pos =
+      Math.abs(dx) >= Math.abs(dy)
+        ? { r: from.r, c: from.c + (dx > 0 ? 1 : -1) }
+        : { r: from.r + (dy > 0 ? 1 : -1), c: from.c };
+
+    this.dragStart = null;
+    this.renderer.selectedPos = null;
+    void this.executeSwap(from, to);
+  }
+
+  private onPointerUp(e: PointerEvent): void {
+    if (this.dragStart && this.dragStart.pointerId === e.pointerId) {
+      this.dragStart = null;
+    }
+  }
+
+  private async executeSwap(a: Pos, b: Pos): Promise<void> {
+    if (this.renderer.isAnimating() || this.board.status !== 'playing') return;
+    if (!this.board.canSwapPair(a, b)) {
+      this.sound.playInvalid();
+      return;
+    }
+
+    const res = this.board.trySwap(a, b);
+    await this.playBoardEvents(res.events);
+    this.afterActionSettled();
+  }
+
+  private async applyHammerAt(pos: Pos): Promise<void> {
+    if (this.hammerSupply <= 0 || this.renderer.isAnimating()) return;
+    const res = this.board.useHammer(pos);
+    if (!res.valid) {
+      this.sound.playInvalid();
+      this.showBanner('请点击一个可敲碎的障碍或果花格子', 1600);
+      return;
+    }
+    this.hammerSupply--;
+    this.setHammerMode(false);
+    await this.playBoardEvents(res.events);
+    this.afterActionSettled();
+  }
+
+  private async triggerManualShuffle(): Promise<void> {
+    if (this.shuffleSupply <= 0 || this.renderer.isAnimating() || this.board.status !== 'playing') return;
+    this.setHammerMode(false);
+    this.renderer.selectedPos = null;
+    this.renderer.hintMove = null;
+    this.shuffleSupply--;
+    const events = this.board.manualShuffle();
+    await this.playBoardEvents(events);
+    this.afterActionSettled();
+  }
+
+  private triggerHint(): void {
+    if (this.renderer.isAnimating() || this.board.status !== 'playing') return;
+    const hint = this.board.findBestHint();
+    if (hint) {
+      this.renderer.hintMove = hint;
+      this.sound.playSelect();
+      this.showBanner(hint.isCombo ? '发现强力特效组合！快交换闪烁的两格 ✨' : '试试交换金色闪烁的相邻两格 💡', 2400);
+    }
+  }
+
+  private triggerUndo(): void {
+    if (this.renderer.isAnimating()) return;
+    if (this.undoSupply <= 0 || !this.board.canUndo()) return;
+    this.setHammerMode(false);
+    this.renderer.selectedPos = null;
+    this.renderer.hintMove = null;
+    if (this.board.undo()) {
+      this.undoSupply--;
+      this.syncDisplayCounters();
+      this.renderer.syncDisplayGridFromBoard();
+      this.sound.playSelect();
+      this.closeModal();
+      this.updateHud();
+      this.resetIdleTimer();
+      this.showBanner('已撤回上一步，请放心思考 ↩', 1600);
+    }
+  }
+
+  private toggleHammerMode(): void {
+    if (this.hammerSupply <= 0 || this.renderer.isAnimating() || this.board.status !== 'playing') return;
+    this.setHammerMode(!this.hammerMode);
+  }
+
+  private setHammerMode(active: boolean): void {
+    this.hammerMode = active;
+    this.renderer.hammerMode = active;
+    this.renderer.selectedPos = null;
+    this.toolHammerBtn.classList.toggle('active-mode', active);
+    this.canvas.classList.toggle('hammer-cursor', active);
+    if (active) {
+      this.toolHintNote.textContent = '敲碎锤已就绪：点击任意冰层、木箱、藤蔓或果花（再点按钮可取消）';
+      this.showBanner('敲碎锤模式：点击任意格即可免费敲碎 🔨', 2600);
+    } else {
+      this.toolHintNote.textContent = '5 秒无操作会自动轻闪提示，永不卡死';
+    }
+  }
+
+  private syncDisplayCounters(): void {
+    this.displayScore = this.board.score;
+    this.displayGoals = this.board.goals.map((g) => ({ ...g }));
+  }
+
+  private advanceDisplayCounters(ev?: BoardEvent): void {
+    if (!ev) {
+      this.syncDisplayCounters();
+      return;
+    }
+    const incGoal = (type: LevelGoal['type'], color: number | undefined, delta: number) => {
+      for (const g of this.displayGoals) {
+        if (g.type !== type) continue;
+        if (type === 'color' && g.color !== color) continue;
+        g.current = Math.min(g.target, g.current + delta);
+      }
+    };
+    if (ev.type === 'clear' || ev.type === 'hammer') {
+      this.displayScore += ev.scoreDelta;
+      for (const p of ev.popped) {
+        if (p.tile.kind === 'normal' && p.tile.special !== 'rainbow') {
+          incGoal('color', p.tile.color, 1);
+        }
+      }
+      for (const hit of ev.obstacleHits) {
+        if (hit.kind === 'ice') incGoal('ice', undefined, 1);
+        else if (hit.kind === 'vine') incGoal('vine', undefined, 1);
+        else if (hit.kind === 'crate' && hit.remaining === 0) incGoal('crate', undefined, 1);
+      }
+    } else if (ev.type === 'sachet_collect') {
+      this.displayScore += ev.scoreDelta;
+      incGoal('sachet', undefined, ev.positions.length);
+    }
+  }
+
+  private async playBoardEvents(events: BoardEvent[]): Promise<void> {
+    const token = this.levelToken;
+    await this.renderer.playEvents(events, {
+      onSound: (ev) => {
+        if (this.levelToken === token) this.playEventSound(ev);
+      },
+      onStepUpdate: (ev) => {
+        if (this.levelToken !== token) return;
+        this.advanceDisplayCounters(ev);
+        this.updateHud();
+      },
+      onBanner: (text) => {
+        if (this.levelToken === token) this.showBanner(text, 2400);
+      },
+    });
+    if (this.levelToken !== token) return;
+    this.syncDisplayCounters();
+  }
+
+  private playEventSound(ev: BoardEvent): void {
+    if (ev.type === 'swap') {
+      if (ev.valid) this.sound.playSwap();
+      else this.sound.playInvalid();
+    } else if (ev.type === 'combo_fx') {
+      if (
+        ev.fx === 'rainbow_color' ||
+        ev.fx === 'rainbow_striped' ||
+        ev.fx === 'rainbow_bomb' ||
+        ev.fx === 'rainbow_rainbow'
+      ) {
+        this.sound.playRainbowCombo();
+      } else if (ev.fx === 'bomb' || ev.fx === 'bomb_pulse2' || ev.fx === 'mega_bomb') {
+        this.sound.playBombBlast();
+      } else {
+        this.sound.playLineBlast();
+      }
+    } else if (ev.type === 'clear') {
+      if (ev.specialsSpawned.length > 0) {
+        this.sound.playSpecialCreate();
+      } else if (ev.popped.length > 0) {
+        this.sound.playMatch(ev.chain);
+      }
+      if (ev.obstacleHits.length > 0) {
+        this.sound.playObstacle(ev.obstacleHits[0].kind);
+      }
+    } else if (ev.type === 'sachet_collect') {
+      this.sound.playSachetCollect();
+    } else if (ev.type === 'hammer') {
+      this.sound.playHammer();
+    } else if (ev.type === 'shuffle') {
+      this.sound.playShuffle();
+    }
+  }
+
+  private afterActionSettled(): void {
+    const token = this.levelToken;
+    this.updateHud();
+    if (this.board.status === 'won') {
+      this.clearIdleTimer();
+      this.recordWin();
+      this.sound.playWin();
+      window.setTimeout(() => {
+        if (this.levelToken === token) this.openVictoryModal();
+      }, 340);
+      return;
+    }
+    if (this.board.status === 'lost') {
+      this.clearIdleTimer();
+      this.sound.playLose();
+      window.setTimeout(() => {
+        if (this.levelToken === token) this.openLoseModal();
+      }, 300);
+      return;
+    }
+    this.resetIdleTimer();
+  }
+
+  private recordWin(): void {
+    const lvl = this.board.config.level;
+    const key = String(lvl);
+    const stars = Math.max(1, this.board.getStars());
+    this.save.starsByLevel[key] = Math.max(this.save.starsByLevel[key] || 0, stars);
+    this.save.bestScoreByLevel[key] = Math.max(this.save.bestScoreByLevel[key] || 0, this.board.score);
+    this.save.highestUnlockedLevel = Math.max(this.save.highestUnlockedLevel, lvl + 1);
+    writeSave(this.save);
+  }
+
+  private resetIdleTimer(): void {
+    this.clearIdleTimer();
+    if (this.board.status !== 'playing') return;
+    this.idleTimer = window.setTimeout(() => {
+      if (this.renderer.isAnimating() || this.board.status !== 'playing' || !this.modalBackdrop.hidden) return;
+      const hint = this.board.findBestHint();
+      if (hint) {
+        this.renderer.hintMove = hint;
+      }
+    }, IDLE_HINT_MS);
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer !== null) {
+      window.clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private showBanner(text: string, ms = 2200): void {
+    this.boardBanner.textContent = text;
+    this.boardBanner.hidden = false;
+    if (this.bannerTimer !== null) window.clearTimeout(this.bannerTimer);
+    this.bannerTimer = window.setTimeout(() => {
+      this.boardBanner.hidden = true;
+    }, ms);
+  }
+
+  private goalLabel(goal: LevelGoal): string {
+    if (goal.type === 'color' && goal.color !== undefined) return TILE_METAS[goal.color].name;
+    if (goal.type === 'ice') return '融化冰层';
+    if (goal.type === 'crate') return '打开木箱';
+    if (goal.type === 'vine') return '解开藤蔓';
+    return '收集香囊';
+  }
+
+  private updateHud(): void {
+    const cfg = this.board.config;
+    this.hudLevelLabel.textContent = `第 ${cfg.level} 关`;
+    this.hudTemplateName.textContent = cfg.isHarvest ? `${cfg.templateName} · 丰收` : cfg.templateName;
+
+    this.hudMoves.textContent = String(this.board.movesLeft);
+    this.movesBox.classList.toggle('low-moves', this.board.movesLeft <= 5 && this.board.status === 'playing');
+
+    this.hudScore.textContent = this.displayScore.toLocaleString('zh-CN');
+    const maxStarScore = cfg.starThresholds[2];
+    const pct = Math.min(100, Math.round((this.displayScore / maxStarScore) * 100));
+    this.hudStarFill.style.transition = this.displayScore === 0 ? 'none' : '';
+    this.hudStarFill.style.width = `${pct}%`;
+
+    const [s1, s2, s3] = cfg.starThresholds;
+    const earnedStars = this.displayScore >= s3 ? 3 : this.displayScore >= s2 ? 2 : this.displayScore >= s1 ? 1 : 0;
+    const starNodes = this.hudStars.querySelectorAll<HTMLElement>('.star-dot');
+    starNodes.forEach((node) => {
+      const idx = Number(node.dataset.star);
+      node.classList.toggle('earned', idx <= earnedStars);
+    });
+
+    this.hudColorBadge.textContent = `${cfg.colorCount}色果花`;
+
+    // Render Goal Chips (using animated displayGoals so HUD ticks in real time with visuals!)
+    this.goalsList.innerHTML = this.displayGoals
+      .map((g) => {
+        const remain = Math.max(0, g.target - g.current);
+        const done = remain === 0;
+        return `
+          <div class="goal-chip ${done ? 'done' : ''}">
+            <div class="goal-icon">${getGoalIconSvg(g.type, g.color)}</div>
+            <div class="goal-info">
+              <span class="goal-name">${this.goalLabel(g)}</span>
+              <span class="goal-remain">${done ? '✓ 已完成' : `剩 ${remain}`}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    if (cfg.introTip) {
+      this.levelTip.textContent = cfg.introTip;
+      this.levelTip.hidden = false;
+    } else {
+      this.levelTip.hidden = true;
+    }
+
+    // Tool counters & states
+    this.countUndo.textContent = String(this.undoSupply);
+    this.countHammer.textContent = String(this.hammerSupply);
+    this.countShuffle.textContent = String(this.shuffleSupply);
+
+    this.toolUndoBtn.disabled = this.undoSupply <= 0 || !this.board.canUndo();
+    this.toolHammerBtn.disabled = this.hammerSupply <= 0;
+    this.toolShuffleBtn.disabled = this.shuffleSupply <= 0;
+  }
+
+  private openModal(html: string): void {
+    this.modalCard.innerHTML = html;
+    this.modalBackdrop.hidden = false;
+  }
+
+  private closeModal(): void {
+    this.modalBackdrop.hidden = true;
+    this.modalCard.innerHTML = '';
+  }
+
+  private openVictoryModal(): void {
+    const lvl = this.board.config.level;
+    const stars = Math.max(1, this.board.getStars());
+    const best = this.save.bestScoreByLevel[String(lvl)] || this.board.score;
+    const starHtml = [1, 2, 3]
+      .map((i) => `<span class="${i <= stars ? 'lit' : 'dim'}">★</span>`)
+      .join('');
+
+    this.openModal(`
+      <div class="modal-header">
+        <h2 class="modal-title">🎉 第 ${lvl} 关 · 清欢过关！</h2>
+      </div>
+      <div class="modal-stars" aria-label="获得 ${stars} 颗星">${starHtml}</div>
+      <div class="modal-stats">
+        <div class="stat-box">
+          <span class="stat-label">本关得分</span>
+          <span class="stat-val">${this.board.score.toLocaleString('zh-CN')}</span>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">最高纪录</span>
+          <span class="stat-val">${best.toLocaleString('zh-CN')}</span>
+        </div>
+        <div class="stat-box">
+          <span class="stat-label">最高连消</span>
+          <span class="stat-val">×${this.board.maxChain}</span>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button id="m-next-level" class="btn-primary" type="button">进入第 ${lvl + 1} 关 →</button>
+        <button id="m-replay" class="btn-secondary" type="button">重玩本关</button>
+      </div>
+    `);
+
+    document.getElementById('m-next-level')?.addEventListener('click', () => this.loadLevel(lvl + 1));
+    document.getElementById('m-replay')?.addEventListener('click', () => this.loadLevel(lvl));
+  }
+
+  private openLoseModal(): void {
+    const lvl = this.board.config.level;
+    const canUndoNow = this.undoSupply > 0 && this.board.canUndo();
+    this.openModal(`
+      <div class="modal-header">
+        <h2 class="modal-title">步数用完啦，差一点就过关！</h2>
+      </div>
+      <p style="margin: 8px 0 14px; font-size: var(--fs-md); color: var(--ink-muted); line-height: 1.6;">
+        清欢为您准备了免费续关步数，随时都能轻松过关，无需任何等待。
+      </p>
+      <div class="modal-actions">
+        <button id="m-bonus-moves" class="btn-amber" type="button">✨ 免费 +5 步继续</button>
+        ${canUndoNow ? '<button id="m-undo-last" class="btn-secondary" type="button">↩ 撤回上一步</button>' : ''}
+        <button id="m-retry" class="btn-secondary" type="button">↻ 重新挑战第 ${lvl} 关</button>
+      </div>
+    `);
+
+    document.getElementById('m-bonus-moves')?.addEventListener('click', () => {
+      this.board.addBonusMoves(5);
+      this.closeModal();
+      this.updateHud();
+      this.resetIdleTimer();
+      this.showBanner('已为您免费补充 +5 步，加油！✨', 2000);
+    });
+    document.getElementById('m-undo-last')?.addEventListener('click', () => this.triggerUndo());
+    document.getElementById('m-retry')?.addEventListener('click', () => this.loadLevel(lvl));
+  }
+
+  private openLevelSelectModal(): void {
+    const pageSize = 16;
+    const start = this.levelSelectPage * pageSize + 1;
+    const unlocked = this.save.highestUnlockedLevel;
+    const totalStars = Object.values(this.save.starsByLevel).reduce((a, b) => a + b, 0);
+
+    const tilesHtml: string[] = [];
+    for (let i = 0; i < pageSize; i++) {
+      const lvl = start + i;
+      const isUnlocked = lvl <= unlocked;
+      const isCurrent = lvl === this.board.config.level;
+      const stars = this.save.starsByLevel[String(lvl)] || 0;
+      const starText = isUnlocked ? '★'.repeat(stars) + '☆'.repeat(3 - stars) : '🔒';
+      tilesHtml.push(`
+        <button class="level-tile ${isCurrent ? 'current' : ''}" data-lvl="${lvl}" type="button" ${isUnlocked ? '' : 'disabled'}>
+          <span class="level-tile-num">第 ${lvl} 关</span>
+          <span class="level-tile-stars">${starText}</span>
+        </button>
+      `);
+    }
+
+    this.openModal(`
+      <div class="modal-header">
+        <h2 class="modal-title">无限关卡选择</h2>
+        <button id="m-close" class="modal-close" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="level-select-summary">
+        <span>已解锁至 <strong>第 ${unlocked} 关</strong>（无限递增，永无上限）</span>
+        <span>累计星数：<strong>★ ${totalStars}</strong></span>
+      </div>
+      <div class="level-grid">${tilesHtml.join('')}</div>
+      <div class="level-pager">
+        <button id="m-prev-page" class="btn-secondary" type="button" ${this.levelSelectPage === 0 ? 'disabled' : ''}>← 上一页</button>
+        <span style="font-weight: 700; color: var(--ink-muted);">第 ${start} ~ ${start + pageSize - 1} 关</span>
+        <button id="m-next-page" class="btn-secondary" type="button">下一页 →</button>
+      </div>
+    `);
+
+    document.getElementById('m-close')?.addEventListener('click', () => this.closeModal());
+    document.getElementById('m-prev-page')?.addEventListener('click', () => {
+      if (this.levelSelectPage > 0) {
+        this.levelSelectPage--;
+        this.openLevelSelectModal();
+      }
+    });
+    document.getElementById('m-next-page')?.addEventListener('click', () => {
+      this.levelSelectPage++;
+      this.openLevelSelectModal();
+    });
+    this.modalCard.querySelectorAll<HTMLButtonElement>('.level-tile[data-lvl]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const lvl = Number(btn.dataset.lvl);
+        if (lvl > 0) this.loadLevel(lvl);
+      });
+    });
+  }
+
+  private openHelpModal(): void {
+    this.openModal(`
+      <div class="modal-header">
+        <h2 class="modal-title">清欢玩法与特效图鉴</h2>
+        <button id="m-close" class="modal-close" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="help-section">
+        <h3>一、基础消除与特效合成</h3>
+        <ul class="help-list">
+          <li><strong>三连消除</strong>：点击或滑动交换相邻果花，凑齐 3 个相同即可消除。</li>
+          <li><strong>四连直线（条纹果花）</strong>：4 个排成一行或一列，生成带箭头条纹，可清除整行或整列。</li>
+          <li><strong>L / T 形五消（区域炸弹）</strong>：生成金色光环炸弹，触发时连爆两次 3×3 范围！</li>
+          <li><strong>五连直线（七彩宝珠）</strong>：与任意果花交换，瞬间清除全盘该颜色果花。</li>
+        </ul>
+      </div>
+      <div class="help-section">
+        <h3>二、超级特效两两互换组合</h3>
+        <ul class="help-list">
+          <li><strong>条纹 + 条纹</strong>：十字清扫整行与整列。</li>
+          <li><strong>条纹 + 炸弹</strong>：巨型三行 × 三列超级十字清扫！</li>
+          <li><strong>炸弹 + 炸弹</strong>：5×5 双倍威力大爆破，直穿厚冰与木箱。</li>
+          <li><strong>彩球 + 条纹 / 炸弹</strong>：把同色果花全部变成条纹或炸弹并连环引爆！</li>
+          <li><strong>彩球 + 彩球</strong>：彩球共振，全屏大清扫！</li>
+        </ul>
+      </div>
+      <div class="help-section">
+        <h3>三、趣味障碍说明</h3>
+        <ul class="help-list">
+          <li><strong>薄冰 / 厚冰</strong>：在冰格上消除 1 次或 2 次即可融化。</li>
+          <li><strong>木箱</strong>：在木箱旁边消除或用特效击中 2 次即可打开。</li>
+          <li><strong>藤蔓锁</strong>：原地匹配同色果花即可剪断藤蔓。</li>
+          <li><strong>金香囊</strong>：消除下方果花，让香囊落到底部金色出口箭头即可收集。</li>
+        </ul>
+      </div>
+      <div class="modal-actions">
+        <button id="m-ok" class="btn-primary" type="button">知道了，开始游玩</button>
+      </div>
+    `);
+
+    document.getElementById('m-close')?.addEventListener('click', () => this.closeModal());
+    document.getElementById('m-ok')?.addEventListener('click', () => this.closeModal());
+  }
+
+  private exposeDebugHandle(): void {
+    const win = window as unknown as Record<string, unknown>;
+    win.__JOY_MATCH__ = {
+      getState: () => ({
+        level: this.board.config.level,
+        templateName: this.board.config.templateName,
+        movesLeft: this.board.movesLeft,
+        score: this.board.score,
+        status: this.board.status,
+        goals: this.board.goals,
+        hint: this.board.findBestHint(),
+        animating: this.renderer.isAnimating(),
+        largeText: this.save.largeText,
+        hammerMode: this.hammerMode,
+        supplies: {
+          undo: this.undoSupply,
+          hammer: this.hammerSupply,
+          shuffle: this.shuffleSupply,
+        },
+      }),
+      getCellScreenCenter: (r: number, c: number) => {
+        const rect = this.canvas.getBoundingClientRect();
+        const pt = this.renderer.cellCenter(r, c);
+        return { x: rect.left + pt.x, y: rect.top + pt.y };
+      },
+      loadLevel: (n: number) => this.loadLevel(n),
+      injectComboDemo: (type: 'cross' | 'giant_cross' | 'mega_bomb' | 'rainbow_striped' | 'rainbow_bomb' | 'rainbow_rainbow') => {
+        // QA helper to place a pair of adjacent specials at (3,3) and (3,4)
+        const c1 = this.board.grid[3][3];
+        const c2 = this.board.grid[3][4];
+        if (!c1.playable || !c2.playable) return false;
+        c1.crate = 0;
+        c2.crate = 0;
+        c1.vine = false;
+        c2.vine = false;
+        const map: Record<typeof type, ['striped_h' | 'bomb' | 'rainbow', 'striped_v' | 'bomb' | 'rainbow']> = {
+          cross: ['striped_h', 'striped_v'],
+          giant_cross: ['striped_h', 'bomb'],
+          mega_bomb: ['bomb', 'bomb'],
+          rainbow_striped: ['rainbow', 'striped_v'],
+          rainbow_bomb: ['rainbow', 'bomb'],
+          rainbow_rainbow: ['rainbow', 'rainbow'],
+        };
+        const [s1, s2] = map[type];
+        c1.tile = { id: 99001, kind: 'normal', color: 0, special: s1 };
+        c2.tile = { id: 99002, kind: 'normal', color: 1, special: s2 };
+        this.renderer.syncDisplayGridFromBoard();
+        return true;
+      },
+    };
+  }
+}
+
+new JoyMatchApp();
