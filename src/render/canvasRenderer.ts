@@ -145,8 +145,8 @@ export class BoardRenderer {
     const parent = this.canvas.parentElement;
     if (!parent) return;
     const rect = parent.getBoundingClientRect();
-    const size = Math.max(300, Math.floor(Math.min(rect.width, rect.height)));
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const size = Math.max(240, Math.floor(Math.min(rect.width, rect.height)));
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
 
     this.width = size;
     this.height = size;
@@ -156,15 +156,16 @@ export class BoardRenderer {
     this.canvas.height = Math.round(size * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const extraBottom = this.board.config.sachetCount > 0 ? 22 : 10;
-    const pad = Math.round(size * 0.036);
+    const compact = size < 430;
+    const extraBottom = this.board.config.sachetCount > 0 ? (compact ? 14 : 22) : compact ? 6 : 10;
+    const pad = compact ? 8 : Math.round(size * 0.036);
     const usableW = size - pad * 2;
     const usableH = size - pad * 2 - extraBottom;
     this.cellSize = Math.floor(Math.min(usableW / this.board.config.cols, usableH / this.board.config.rows));
     const boardW = this.cellSize * this.board.config.cols;
     const boardH = this.cellSize * this.board.config.rows;
     this.padX = Math.floor((size - boardW) / 2);
-    this.padY = Math.floor((size - extraBottom - boardH) / 2) + 4;
+    this.padY = Math.floor((size - extraBottom - boardH) / 2) + (compact ? 2 : 4);
   }
 
   clientToCell(clientX: number, clientY: number): Pos | null {
@@ -604,8 +605,9 @@ export class BoardRenderer {
     const hasExit = this.board.config.sachetCount > 0;
 
     // Warm cream/jade outer frame (expanded neatly at bottom when golden exit indicators are active)
-    const framePad = 10;
-    const exitTray = hasExit ? 16 : 0;
+    const compact = this.width < 430;
+    const framePad = compact ? 6 : 10;
+    const exitTray = hasExit ? (compact ? 13 : 16) : 0;
     const fx = this.padX - framePad;
     const fy = this.padY - framePad;
     const fw = cols * cs + framePad * 2;

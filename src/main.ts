@@ -117,6 +117,10 @@ class JoyMatchApp {
 
   private bindEvents(): void {
     window.addEventListener('resize', () => this.renderer.resize());
+    if (typeof ResizeObserver !== 'undefined' && this.canvas.parentElement) {
+      const ro = new ResizeObserver(() => this.renderer.resize());
+      ro.observe(this.canvas.parentElement);
+    }
 
     // Pointer interaction on Canvas (supports both click-click and drag-swap smoothly!)
     this.canvas.addEventListener('pointerdown', (e) => this.onPointerDown(e));
@@ -394,7 +398,7 @@ class JoyMatchApp {
     if (!this.dragStart || this.renderer.isAnimating() || this.board.status !== 'playing') return;
     const dx = e.clientX - this.dragStart.x;
     const dy = e.clientY - this.dragStart.y;
-    const threshold = 22;
+    const threshold = window.innerWidth <= 860 ? 16 : 22;
     if (Math.hypot(dx, dy) < threshold) return;
 
     const from = this.dragStart.pos;
@@ -877,7 +881,7 @@ class JoyMatchApp {
   private openHelpModal(): void {
     this.openModal(`
       <div class="modal-header">
-        <h2 class="modal-title">清欢玩法与特效图鉴</h2>
+        <h2 class="modal-title">清欢玩法与特效图鉴 <span class="version-badge">v0.1.2</span></h2>
         <button id="m-close" class="modal-close" type="button" aria-label="关闭">✕</button>
       </div>
       <div class="help-section">

@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-scale="standard">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>清欢消消乐 · Joy Match</title>
     <link
       rel="icon"
@@ -17,7 +17,7 @@
           <div class="brand">
             <span class="brand-mark" aria-hidden="true">✿</span>
             <h1 class="brand-title">清欢消消乐</h1>
-            <span class="version-badge">v0.1.1</span>
+            <span class="version-badge">v0.1.2</span>
           </div>
           <button id="btn-level-select" class="level-pill" type="button" title="选择已解锁关卡">
             <span id="hud-level-label">第 1 关</span>
@@ -27,58 +27,60 @@
         </div>
 
         <div class="topbar-actions">
-          <button id="btn-scale-toggle" class="action-btn" type="button" aria-pressed="false">
+          <button id="btn-scale-toggle" class="action-btn" type="button" aria-pressed="false" title="切换标准/大字模式">
             <span class="btn-icon" aria-hidden="true">字</span>
-            <span id="scale-label">大字模式</span>
+            <span id="scale-label" class="btn-text">大字：关</span>
           </button>
-          <button id="btn-sound-toggle" class="action-btn" type="button" aria-pressed="false">
+          <button id="btn-sound-toggle" class="action-btn" type="button" aria-pressed="false" title="开关音效">
             <span id="sound-icon" class="btn-icon" aria-hidden="true">🔊</span>
-            <span id="sound-label">音效开</span>
+            <span id="sound-label" class="btn-text btn-text-desktop">音效开</span>
           </button>
-          <button id="btn-help" class="action-btn" type="button">
+          <button id="btn-help" class="action-btn" type="button" title="玩法说明">
             <span class="btn-icon" aria-hidden="true">？</span>
-            <span>玩法</span>
+            <span class="btn-text btn-text-desktop">玩法</span>
           </button>
-          <button id="btn-restart" class="action-btn action-btn-soft" type="button">
+          <button id="btn-restart" class="action-btn action-btn-soft" type="button" title="重玩本关">
             <span class="btn-icon" aria-hidden="true">↻</span>
-            <span>重玩</span>
+            <span class="btn-text btn-text-desktop">重玩</span>
           </button>
         </div>
       </header>
 
       <main class="main-stage">
         <aside class="side-rail" aria-label="关卡信息与道具">
-          <section class="panel status-panel">
-            <div class="moves-box" id="moves-box">
-              <span class="moves-caption">剩余步数</span>
-              <strong id="hud-moves" class="moves-value">24</strong>
-            </div>
-            <div class="score-box">
-              <div class="score-row">
-                <span class="score-caption">当前得分</span>
-                <strong id="hud-score" class="score-value">0</strong>
+          <div class="mission-group">
+            <section class="panel status-panel">
+              <div class="moves-box" id="moves-box">
+                <span class="moves-caption">剩余步数</span>
+                <strong id="hud-moves" class="moves-value">24</strong>
               </div>
-              <div class="star-bar-wrap" aria-label="星级进度">
-                <div class="star-bar-track">
-                  <div id="hud-star-fill" class="star-bar-fill" style="width: 0%"></div>
+              <div class="score-box">
+                <div class="score-row">
+                  <span class="score-caption">当前得分</span>
+                  <strong id="hud-score" class="score-value">0</strong>
                 </div>
-                <div class="star-markers" id="hud-stars">
-                  <span class="star-dot" data-star="1">★</span>
-                  <span class="star-dot" data-star="2">★</span>
-                  <span class="star-dot" data-star="3">★</span>
+                <div class="star-bar-wrap" aria-label="星级进度">
+                  <div class="star-bar-track">
+                    <div id="hud-star-fill" class="star-bar-fill" style="width: 0%"></div>
+                  </div>
+                  <div class="star-markers" id="hud-stars">
+                    <span class="star-dot" data-star="1">★</span>
+                    <span class="star-dot" data-star="2">★</span>
+                    <span class="star-dot" data-star="3">★</span>
+                  </div>
                 </div>
               </div>
-            </div>
-          </section>
+            </section>
 
-          <section class="panel goals-panel">
-            <div class="panel-head">
-              <h2>本关目标</h2>
-              <span id="hud-color-badge" class="meta-chip">5色果花</span>
-            </div>
-            <div id="goals-list" class="goals-grid"></div>
-            <p id="level-tip" class="level-tip" hidden></p>
-          </section>
+            <section class="panel goals-panel">
+              <div class="panel-head">
+                <h2>本关目标</h2>
+                <span id="hud-color-badge" class="meta-chip">5色果花</span>
+              </div>
+              <div id="goals-list" class="goals-grid"></div>
+              <p id="level-tip" class="level-tip" hidden></p>
+            </section>
+          </div>
 
           <section class="panel tools-panel">
             <div class="panel-head">
