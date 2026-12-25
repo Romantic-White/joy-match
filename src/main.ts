@@ -5,7 +5,7 @@ import { getGoalIconSvg } from './render/icons.ts';
 import { MatchBoard } from './sim/board.ts';
 import { generateLevel } from './sim/levelGenerator.ts';
 import { TILE_METAS } from './sim/types.ts';
-import type { BoardEvent, LevelGoal, Pos } from './sim/types.ts';
+import type { BoardEvent, LevelGoal, ObstacleHitInfo, Pos } from './sim/types.ts';
 import {
   loadSave,
   TOOL_CAPS,
@@ -142,6 +142,7 @@ class JoyMatchApp {
       this.save.muted = !this.save.muted;
       writeSave(this.save);
       this.applyPreferences();
+      if (!this.save.muted) this.sound.playSelect();
     });
 
     this.btnLevelSelect.addEventListener('click', () => {
@@ -274,7 +275,7 @@ class JoyMatchApp {
 
     if (awarded.length > 0) {
       const lastAwarded = awarded[awarded.length - 1];
-      this.sound.playSpecialCreate();
+      this.sound.playRechargeGift();
       this.showBanner(`🎁 在线伴玩奖励：获得「${TOOL_LABELS[lastAwarded]}」+1`, 2800);
       this.flashAwardedTool(lastAwarded);
       this.updateHud();
@@ -460,7 +461,7 @@ class JoyMatchApp {
   private triggerHint(): void {
     if (this.renderer.isAnimating() || this.board.status !== 'playing') return;
     if (this.renderer.hintMove) {
-      this.sound.playSelect();
+      this.sound.playHint();
       this.showBanner('金色闪烁的相邻两格即可消除 💡', 1800);
       return;
     }
@@ -474,7 +475,7 @@ class JoyMatchApp {
       this.save.tools.hint--;
       writeSave(this.save);
       this.renderer.hintMove = hint;
-      this.sound.playSelect();
+      this.sound.playHint();
       this.updateHud();
       this.showBanner(hint.isCombo ? '发现强力特效组合！快交换闪烁的两格 ✨' : '试试交换金色闪烁的相邻两格 💡', 2400);
     }
@@ -491,7 +492,7 @@ class JoyMatchApp {
       writeSave(this.save);
       this.syncDisplayCounters();
       this.renderer.syncDisplayGridFromBoard();
-      this.sound.playSelect();
+      this.sound.playUndo();
       this.closeModal();
       this.updateHud();
       this.resetIdleTimer();
@@ -501,7 +502,9 @@ class JoyMatchApp {
 
   private toggleHammerMode(): void {
     if (this.save.tools.hammer <= 0 || this.renderer.isAnimating() || this.board.status !== 'playing') return;
-    this.setHammerMode(!this.hammerMode);
+    const next = !this.hammerMode;
+    this.setHammerMode(next);
+    if (next) this.sound.playSelect();
   }
 
   private setHammerMode(active: boolean): void {
@@ -574,36 +577,61 @@ class JoyMatchApp {
     this.syncDisplayCounters();
   }
 
+  private playObstacleHits(hits: ObstacleHitInfo[], baseDelay = 0): void {
+    if (hits.length === 0) return;
+    // Deduplicate by obstacle material kind, prioritizing full breaks (remaining === 0)
+    const byKind = new Map<ObstacleHitInfo['kind'], boolean>();
+    for (const hit of hits) {
+      const broken = hit.remaining === 0;
+      const prev = byKind.get(hit.kind);
+      if (prev === undefined || broken) {
+        byKind.set(hit.kind, broken);
+      }
+    }
+    let idx = 0;
+    for (const [kind, broken] of byKind.entries()) {
+      this.sound.playObstacle(kind, broken, baseDelay + idx * 0.04);
+      idx++;
+    }
+  }
+
   private playEventSound(ev: BoardEvent): void {
     if (ev.type === 'swap') {
       if (ev.valid) this.sound.playSwap();
       else this.sound.playInvalid();
     } else if (ev.type === 'combo_fx') {
-      if (
-        ev.fx === 'rainbow_color' ||
-        ev.fx === 'rainbow_striped' ||
-        ev.fx === 'rainbow_bomb' ||
-        ev.fx === 'rainbow_rainbow'
-      ) {
-        this.sound.playRainbowCombo();
-      } else if (ev.fx === 'bomb' || ev.fx === 'bomb_pulse2' || ev.fx === 'mega_bomb') {
-        this.sound.playBombBlast();
+      if (ev.fx === 'rainbow_rainbow') {
+        this.sound.playRainbowCombo('mega');
+      } else if (ev.fx === 'rainbow_striped' || ev.fx === 'rainbow_bomb') {
+        this.sound.playRainbowCombo('combo');
+      } else if (ev.fx === 'rainbow_color') {
+        this.sound.playRainbowCombo('single');
+      } else if (ev.fx === 'mega_bomb') {
+        this.sound.playBombBlast('mega');
+      } else if (ev.fx === 'bomb_pulse2') {
+        this.sound.playBombBlast('pulse2');
+      } else if (ev.fx === 'bomb') {
+        this.sound.playBombBlast('normal');
+      } else if (ev.fx === 'giant_cross') {
+        this.sound.playLineBlast('giant');
+      } else if (ev.fx === 'cross') {
+        this.sound.playLineBlast('cross');
       } else {
-        this.sound.playLineBlast();
+        this.sound.playLineBlast('single');
       }
     } else if (ev.type === 'clear') {
-      if (ev.specialsSpawned.length > 0) {
-        this.sound.playSpecialCreate();
-      } else if (ev.popped.length > 0) {
+      if (ev.popped.length > 0) {
         this.sound.playMatch(ev.chain);
       }
-      if (ev.obstacleHits.length > 0) {
-        this.sound.playObstacle(ev.obstacleHits[0].kind);
+      if (ev.specialsSpawned.length > 0) {
+        this.sound.playSpecialCreate();
       }
+      this.playObstacleHits(ev.obstacleHits, 0.025);
     } else if (ev.type === 'sachet_collect') {
       this.sound.playSachetCollect();
     } else if (ev.type === 'hammer') {
       this.sound.playHammer();
+      this.playObstacleHits(ev.obstacleHits, 0.03);
     } else if (ev.type === 'shuffle') {
       this.sound.playShuffle();
     }
@@ -877,7 +905,7 @@ class JoyMatchApp {
   private openHelpModal(): void {
     this.openModal(`
       <div class="modal-header">
-        <h2 class="modal-title">清欢玩法与特效图鉴 <span class="version-badge">v0.1.3</span></h2>
+        <h2 class="modal-title">清欢玩法与特效图鉴 <span class="version-badge">v0.1.4</span></h2>
         <button id="m-close" class="modal-close" type="button" aria-label="关闭">✕</button>
       </div>
       <div class="help-section">
